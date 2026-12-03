@@ -77,6 +77,27 @@ class Soak(TraitHandler):
         return [{"name": "能耗", "layers": n, "per": "1", "gain": False}]
 
 
+class WaveSurge(TraitHandler):
+    trait_id = 280001
+    name = "浪潮"
+    desc = "使用水系技能后，全技能能耗-2。"
+    implemented = True
+
+    def on_skill_end(self, ctx):
+        if ctx.subject is not ctx.actor or ctx.skill is None:
+            return
+        if ctx.skill.element != WATER:
+            return
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -2, source_kind="trait")
+        ctx.add_state("uses", 1)
+
+    def display(self, state, pet):
+        n = pet.trait_state.get("uses", 0)
+        if n <= 0:
+            return None
+        return [{"name": "能耗", "layers": n, "per": "2", "gain": False}]
+
+
 class FireFuel(TraitHandler):
     trait_id = 200146
     name = "助燃"
@@ -751,6 +772,7 @@ def register_skill() -> None:
     for cls in (
         BestCompanion,
         Soak,
+        WaveSurge,
         FireFuel,
         Detonation,
         OxygenCycle,
