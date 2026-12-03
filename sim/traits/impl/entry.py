@@ -936,7 +936,13 @@ class RareBeastFlower(TraitHandler):
             self._self_buff(ctx, B.BuffType.SPEED, 10)
             display.append({"name": "速度", "layers": 10, "per": "10", "gain": True})
         elif bloodline == E.FANTASY:
-            M.add_mark(ctx.state, target.side, 7, 2)
+            M.add_mark(
+                ctx.state,
+                target.side,
+                7,
+                2,
+                source=M.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+            )
         elif bloodline == E.GRASS:
             heal = int(ctx.actor.max_hp * 0.2)
             ctx.actor.hp = min(ctx.actor.max_hp, ctx.actor.hp + heal)

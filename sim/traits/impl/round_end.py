@@ -110,7 +110,13 @@ class AccretionDisk(TraitHandler):
             return
         from ... import marks
 
-        marks.add_mark(ctx.state, enemy.side, 7, 2)
+        marks.add_mark(
+            ctx.state,
+            enemy.side,
+            7,
+            2,
+            source=marks.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+        )
 
 
 class HardyKing(TraitHandler):
@@ -150,7 +156,13 @@ class Etching(TraitHandler):
             return
         # 转化 = 消耗中毒 buff（-2n 层）并生成中毒印记（+n 层，negative 槽 id=4）
         B.add_buff(enemy, B.BuffType.POISON, -n * 2)
-        M.add_mark(ctx.state, enemy.side, 4, n)
+        M.add_mark(
+            ctx.state,
+            enemy.side,
+            4,
+            n,
+            source=M.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+        )
 
 
 # 聚能按"0 能耗 / 状态类型 / 属性18"参与比较（属性18 不与任何常规系别相同，

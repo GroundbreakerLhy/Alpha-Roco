@@ -261,7 +261,13 @@ class CrescentIceCream(TraitHandler):
             return
         from ... import marks
 
-        marks.add_mark(ctx.state, target.side, STAR_MARK, frozen)
+        marks.add_mark(
+            ctx.state,
+            target.side,
+            STAR_MARK,
+            frozen,
+            source=marks.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+        )
 
 
 class KaKaDash(TraitHandler):

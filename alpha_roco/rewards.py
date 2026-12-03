@@ -101,9 +101,8 @@ def _effect_map(pets: list[dict]) -> dict[tuple[str, str, str], float]:
             value = effect.get("value")
             if not isinstance(value, (int, float)) or isinstance(value, bool):
                 continue
-            result[(name, effect.get("type", ""), effect.get("source_kind", ""))] = (
-                value
-            )
+            key = (name, effect.get("type", ""), effect.get("source_kind", ""))
+            result[key] = result.get(key, 0.0) + value
     return result
 
 
@@ -140,8 +139,9 @@ def _duration_map(pets: list[dict]) -> dict[tuple[str, str, str], float]:
     for pet in pets:
         name = pet.get("name", "")
         for effect in pet.get("buffs", []):
-            result[(name, effect.get("type", ""), effect.get("source_kind", ""))] = (
-                duration_code(effect.get("duration"))
+            key = (name, effect.get("type", ""), effect.get("source_kind", ""))
+            result[key] = result.get(key, 0.0) + duration_code(
+                effect.get("duration")
             )
     return result
 
@@ -317,6 +317,7 @@ def assign_rewards(
         )
         following = gamma * following_entry["potential"] if following_entry else 0.0
         entry["reward"] = following - entry["potential"]
+        entry["potential_delta"] = following - entry["potential"]
         if (
             following_entry is not None
             and "summary" in entry
@@ -328,6 +329,12 @@ def assign_rewards(
         entry["terminal"] = index + 1 == len(battle_entries)
     if battle_entries:
         battle_entries[-1]["reward"] += reward
+    if episode[0]["phase"] == "lead":
+        episode[0]["potential_delta"] = (
+            gamma * battle_entries[0]["potential"] - episode[0]["potential"]
+            if battle_entries
+            else 0.0
+        )
 
 
 def switch_action_penalty(

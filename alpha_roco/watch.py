@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GPU_ORDER = (0, 1)
-MIN_FREE_MIB = 16000
+MIN_FREE_MIB = 15000
 
 
 def _free_mib(index: int) -> int:
@@ -32,11 +32,11 @@ def _free_mib(index: int) -> int:
 
 
 def _chunk_for(free: int) -> int | None:
-    if free >= 65000:
+    if free >= 36000:
         return 12
-    if free >= 40000:
+    if free >= 26000:
         return 8
-    if free >= 22000:
+    if free >= 19000:
         return 6
     if free >= MIN_FREE_MIB:
         return 4
@@ -117,8 +117,10 @@ def main() -> None:
             print(f"finished {done}", flush=True)
             return
         free_by_gpu = {index: _free_mib(index) for index in GPU_ORDER}
-        gpu, free = max(free_by_gpu.items(), key=lambda item: item[1])
-        chunk = _chunk_for(free)
+        gpu, chunk = max(
+            ((index, _chunk_for(free)) for index, free in free_by_gpu.items()),
+            key=lambda item: (item[1] or 0, -item[0]),
+        )
         if chunk is None:
             time.sleep(args.interval)
             continue
@@ -169,6 +171,8 @@ def main() -> None:
                 daemon=True,
             ).start()
             for line in process.stdout:
+                if "CudaIPCTypes.cpp" in line:
+                    continue
                 stamped = f"{time.strftime('%H:%M:%S')} {line}"
                 handle.write(stamped)
                 handle.flush()

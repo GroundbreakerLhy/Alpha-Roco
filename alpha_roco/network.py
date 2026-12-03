@@ -7,13 +7,15 @@ from torch import Tensor, nn
 
 from .config import ModelConfig
 from .features import (
+    EFFECT_TAG_DIM,
     EVENT_FEATURE_KEYS,
     EVENT_FEATURES,
+    FIELD_DIM,
     PET_STATE_ATTRIBUTE_KEYS,
     action_key,
 )
 
-EFFECT_FEATURE_DIM = 16
+EFFECT_FEATURE_DIM = 64
 PET_DELTA_DIM = 6
 EVENT_CHUNK_SIZE = 64
 CHARGE_ACTION = 3
@@ -87,40 +89,12 @@ class HistoryAttention(nn.Module):
 
 
 def collate_histories(histories, device, width, candidates=None):
-    own_length = max((len(history.own_keys) for history in histories), default=0)
-    public_length = max((len(history.public_keys) for history in histories), default=0)
-    if (
-        own_length == 0
-        and public_length == 0
-        and not any(history.public_actions for history in histories)
+    if not any(
+        history.position or history.public_actions or history.long_plan is not None
+        for history in histories
     ):
         return None
-
-    def pad(sequences, length):
-        values = torch.zeros(len(histories), length, width, device=device)
-        masks = torch.zeros(len(histories), length, dtype=torch.bool, device=device)
-        for index, sequence in enumerate(sequences):
-            if sequence:
-                size = len(sequence)
-                values[index, :size] = torch.stack(sequence).to(device)
-                masks[index, :size] = True
-        return values, masks
-
-    own_keys, own_mask = pad([history.own_keys for history in histories], own_length)
-    own_values, _ = pad([history.own_values for history in histories], own_length)
-    public_keys, public_mask = pad(
-        [history.public_keys for history in histories], public_length
-    )
-    public_values, _ = pad(
-        [history.public_values for history in histories], public_length
-    )
     result = {
-        "own_keys": own_keys,
-        "own_values": own_values,
-        "own_mask": own_mask,
-        "public_keys": public_keys,
-        "public_values": public_values,
-        "public_mask": public_mask,
         "position": torch.tensor(
             [history.position for history in histories],
             dtype=torch.long,
@@ -159,13 +133,8 @@ def collate_histories(histories, device, width, candidates=None):
 
 class HistoryState:
     def __init__(self):
-        self.own_keys: list[Tensor] = []
-        self.own_values: list[Tensor] = []
-        self.public_keys: list[Tensor] = []
-        self.public_values: list[Tensor] = []
         self.public_actions: list[dict] = []
         self.position = 0
-        self.pending: tuple[Tensor, Tensor, int] | None = None
         self.long_plan: Tensor | None = None
 
     def batch(self, device, width, candidates=None):
@@ -177,32 +146,45 @@ class HistoryState:
         )
 
     def observe(self, model, output, action_index, phase, batch_index=0):
-        state = output["state"][batch_index]
-        action = (
-            output["lead_actions"] if phase == "lead" else output["action_embeddings"]
-        )[batch_index, action_index]
-        self.own_keys.append(model.history_key(state, action, self.position))
-        self.own_values.append(model.history_value(state, action))
         if phase == "lead" and "long_plan" in output:
             self.long_plan = output["long_plan"][batch_index].detach()
-        self.pending = (
-            output["public_state"][batch_index],
-            output["opponent_action_encodings"][batch_index],
-            self.position,
-        )
         self.position += 1
 
     def commit_public(self, model, index, action=None):
         if action is not None:
             self.public_actions.append(action)
-        if self.pending is None:
-            return
-        state, actions, position = self.pending
-        if index is not None:
-            action_encoding = actions[index]
-            self.public_keys.append(model.history_key(state, action_encoding, position))
-            self.public_values.append(model.history_value(state, action_encoding))
-        self.pending = None
+
+
+CANDIDATE_ATTENTION_SCALE = 1.0
+
+
+def _candidate_zscore(value, mask):
+    weights = mask.to(value.dtype)
+    count = weights.sum(dim=1, keepdim=True)
+    mean = ((value * weights).sum(dim=1, keepdim=True) / count.clamp_min(1)).detach()
+    centered = (value - mean) * weights
+    std = (
+        (centered.pow(2).sum(dim=1, keepdim=True) / count.clamp_min(1)).sqrt().detach()
+    )
+    valid = (count >= 2) & (std >= 1e-6)
+    normalized = centered / std.clamp_min(1e-6)
+    return torch.where(valid, normalized * weights, torch.zeros_like(value))
+
+
+def _masked_attention(module, query, keys, values, mask):
+    if keys.shape[1] == 0:
+        return torch.zeros_like(query)
+    valid = mask.any(dim=1)
+    safe = mask.clone()
+    safe[~valid, 0] = True
+    attended = module(
+        query=query,
+        key=keys,
+        value=values,
+        key_padding_mask=~safe,
+        need_weights=False,
+    )[0]
+    return attended * valid[:, None, None].to(attended.dtype) * CANDIDATE_ATTENTION_SCALE
 
 
 class AttentionBlock(nn.Module):
@@ -684,29 +666,31 @@ class OpponentModel(nn.Module):
         nn.init.zeros_(self.public_event_summary_projection.weight)
         nn.init.zeros_(self.public_event_summary_projection.bias)
         self.frequency_projection = nn.Linear(1, width)
-        nn.init.zeros_(self.frequency_projection.weight)
         nn.init.zeros_(self.frequency_projection.bias)
+
         self.decision = nn.Sequential(
-            nn.Linear(width * 3, 256),
+            nn.Linear(width, 256),
             nn.GELU(),
             nn.Linear(256, width),
             nn.LayerNorm(width),
         )
         self.field_encoder = nn.Sequential(
-            nn.Linear(5, width), nn.GELU(), nn.Linear(width, width), nn.LayerNorm(width)
+            nn.Linear(FIELD_DIM, width),
+            nn.GELU(),
+            nn.Linear(width, width),
+            nn.LayerNorm(width),
         )
         self.resonance_encoder = nn.Sequential(
             nn.Linear(8, 32),
             nn.GELU(),
             nn.Linear(32, width),
         )
-        self.public_history = HistoryAttention(config)
         self.candidate_encoder = CandidateEncoder(config, vocab_sizes)
         self.candidate_score = nn.Sequential(
             nn.Linear(width * 3, 128), nn.GELU(), nn.Linear(128, 1)
         )
 
-    def forward(self, batch, history=None, position_embedding=None):
+    def encode(self, batch, history=None, position_embedding=None):
         pets = self.public_pet(
             torch.cat(
                 (
@@ -777,28 +761,17 @@ class OpponentModel(nn.Module):
         ).clamp_min(1)
         state = state + self.public_event_summary_projection(event_summary)
         query_state = state
-        if history is None:
-            public_history = torch.zeros_like(state)
-        else:
-            public_query = (
-                query_state
-                if position_embedding is None
-                else query_state + position_embedding
-            )
-            public_history = self.public_history(
-                public_query,
-                history["public_keys"],
-                history["public_values"],
-                history["public_mask"],
-            )
+        if position_embedding is not None:
+            query_state = query_state + position_embedding
         candidates = self.candidate_encoder(batch["opponent_candidates"])
         frequency = None if history is None else history.get("public_frequency")
         if frequency is not None:
             candidates = candidates + self.frequency_projection(frequency.unsqueeze(-1))
-        context = self.decision(
-            torch.cat(
-                (query_state, public_history, query_state * public_history), dim=-1
-            )
+        return query_state, pets, candidates
+
+    def score(self, batch, query_state, candidates, beliefs):
+        context = self.decision(query_state) + self.belief_projection(
+            torch.cat(beliefs, dim=-1)
         )
         logits = self.candidate_score(
             torch.cat(
@@ -812,12 +785,7 @@ class OpponentModel(nn.Module):
         ).squeeze(-1)
         if not batch["opponent_mask"].any(dim=1).all():
             raise ValueError("each sample requires at least one opponent candidate")
-        return (
-            logits.masked_fill(~batch["opponent_mask"], -torch.inf),
-            state,
-            candidates,
-            public_history,
-        )
+        return logits.masked_fill(~batch["opponent_mask"], -torch.inf)
 
 
 class AlphaRoco(nn.Module):
@@ -872,6 +840,7 @@ class AlphaRoco(nn.Module):
             vocab_sizes["effect"], self.config.category_embedding_dim, padding_idx=0
         )
         width = self.config.hidden_dim
+        self.effect_tag_projection = nn.Linear(EFFECT_TAG_DIM, width)
         self.trait_embedding = nn.Embedding(
             vocab_sizes["trait"], self.config.category_embedding_dim, padding_idx=0
         )
@@ -910,6 +879,10 @@ class AlphaRoco(nn.Module):
             nn.Linear(width, width),
             nn.LayerNorm(width),
         )
+        self.skill_applied_projection = nn.Linear(
+            vocab_sizes["effect"] + vocab_sizes["mark"], width
+        )
+        nn.init.zeros_(self.skill_applied_projection.bias)
         self.skill_descriptor = SkillDescriptorEncoder(self.config, vocab_sizes)
         self.opponent_skill_descriptor = SkillDescriptorEncoder(
             self.config, vocab_sizes
@@ -942,7 +915,7 @@ class AlphaRoco(nn.Module):
             nn.Linear(
                 self.config.category_embedding_dim * 2
                 + self.config.identity_embedding_dim
-                + 6,
+                + 7,
                 width,
             ),
             nn.GELU(),
@@ -961,8 +934,13 @@ class AlphaRoco(nn.Module):
             nn.Linear(256, width),
             nn.LayerNorm(width),
         )
+        self.buff_dense_projection = nn.Linear(75, width)
+        nn.init.zeros_(self.buff_dense_projection.bias)
         self.field_encoder = nn.Sequential(
-            nn.Linear(5, width), nn.GELU(), nn.Linear(width, width), nn.LayerNorm(width)
+            nn.Linear(FIELD_DIM, width),
+            nn.GELU(),
+            nn.Linear(width, width),
+            nn.LayerNorm(width),
         )
         self.decision = nn.Sequential(
             nn.Embedding(vocab_sizes["phase"], width),
@@ -972,13 +950,15 @@ class AlphaRoco(nn.Module):
         )
         self.lead_attention = AttentionStack(self.config)
         self.battle_attention = AttentionStack(self.config)
-        self.self_history = HistoryAttention(self.config)
         self.position_embedding = nn.Embedding(
             self.config.position_embedding_limit, width
         )
-        self.history_key_norm = nn.LayerNorm(width)
-        self.history_value_norm = nn.LayerNorm(width)
         self.opponent = OpponentModel(self.config, vocab_sizes)
+        self.opponent.belief_projection = nn.Linear(
+            self.config.category_embedding_dim * 3, width
+        )
+        nn.init.zeros_(self.opponent.belief_projection.weight)
+        nn.init.zeros_(self.opponent.belief_projection.bias)
         self.plan_vocab_size = vocab_sizes["skill"] + 8
         self.long_plan_encoder = nn.Sequential(
             nn.Linear(width, 128), nn.GELU()
@@ -990,9 +970,22 @@ class AlphaRoco(nn.Module):
         nn.init.zeros_(self.plan_score_projection.weight)
         nn.init.zeros_(self.plan_score_projection.bias)
         self.long_plan_action_head = nn.Linear(128, 4 * self.plan_vocab_size)
+        self.strategy_head = nn.Sequential(
+            nn.Linear(width, 128), nn.GELU(), nn.Linear(128, 2)
+        )
+        self.strategy_embedding = nn.Embedding(2, width)
+        self.strategy_value_head = nn.Sequential(
+            nn.Linear(width * 2, 128), nn.GELU(), nn.Linear(128, 1)
+        )
+        self.lead_q = nn.Sequential(
+            nn.Linear(width * 3 + 1, 128), nn.GELU(), nn.Linear(128, 1)
+        )
+        with torch.no_grad():
+            self.lead_q[-1].weight.mul_(1e-2)
+            self.lead_q[-1].bias.mul_(1e-2)
         self.short_plan_action_head = nn.Linear(128, self.plan_vocab_size)
         self.context = nn.Sequential(
-            nn.Linear(width * 3, 256),
+            nn.Linear(width, 256),
             nn.GELU(),
             nn.Linear(256, width),
             nn.LayerNorm(width),
@@ -1022,6 +1015,12 @@ class AlphaRoco(nn.Module):
         self.candidate_team_projection = nn.Linear(width, width)
         nn.init.zeros_(self.candidate_team_projection.weight)
         nn.init.zeros_(self.candidate_team_projection.bias)
+        self.candidate_event_attention = nn.MultiheadAttention(
+            width,
+            self.config.num_heads,
+            dropout=self.config.dropout,
+            batch_first=True,
+        )
         self.candidate_target_projection = nn.Linear(6, width)
         nn.init.zeros_(self.candidate_target_projection.weight)
         nn.init.zeros_(self.candidate_target_projection.bias)
@@ -1032,8 +1031,13 @@ class AlphaRoco(nn.Module):
         )
         nn.init.zeros_(self.aux_candidate_target_logits[-1].weight)
         nn.init.zeros_(self.aux_candidate_target_logits[-1].bias)
+        self.outcome_feature_projection = nn.Linear(
+            len(PET_STATE_ATTRIBUTE_KEYS) * 12, 64
+        )
         self.base_score = nn.Sequential(
-            nn.Linear(width * 2, 128), nn.GELU(), nn.Linear(128, 1)
+            nn.Linear(width * 3 + 75 + 45 + EFFECT_FEATURE_DIM + 12 + 1 + 64, 128),
+            nn.GELU(),
+            nn.Linear(128, 1),
         )
         self.interaction_score = nn.Sequential(
             nn.Linear(width * 3, 128), nn.GELU(), nn.Linear(128, 1)
@@ -1102,9 +1106,6 @@ class AlphaRoco(nn.Module):
         self.candidate_trait_target_action = nn.Linear(width, 128)
         self.candidate_trait_target_pet = nn.Linear(width, 128)
         self.candidate_trait_target_context = nn.Linear(width, 128)
-        self.candidate_trait_score = nn.Linear(12, 1)
-        nn.init.zeros_(self.candidate_trait_score.weight)
-        nn.init.zeros_(self.candidate_trait_score.bias)
         self.candidate_pet_delta_own = nn.Sequential(
             nn.Linear(width * 3 + 2, 128),
             nn.GELU(),
@@ -1115,13 +1116,6 @@ class AlphaRoco(nn.Module):
             nn.GELU(),
             nn.Linear(128, PET_DELTA_DIM),
         )
-        self.candidate_pet_delta_score = nn.Sequential(
-            nn.Linear(PET_DELTA_DIM * 12, 64),
-            nn.GELU(),
-            nn.Linear(64, 1),
-        )
-        nn.init.zeros_(self.candidate_pet_delta_score[-1].weight)
-        nn.init.zeros_(self.candidate_pet_delta_score[-1].bias)
         self.aux_opponent_joint = nn.Linear(
             width, vocab_sizes["bloodline"] * 3
         )
@@ -1155,7 +1149,6 @@ class AlphaRoco(nn.Module):
         nn.init.zeros_(self.effect_trait_projection.weight)
         nn.init.zeros_(self.effect_trait_projection.bias)
         self.effect_projection = nn.Linear(effect_delta_dim, EFFECT_FEATURE_DIM)
-        self.effect_base_score = nn.Linear(EFFECT_FEATURE_DIM, 1)
         self.effect_interaction_score = nn.Linear(EFFECT_FEATURE_DIM + width, 1)
         self.aux_effect_value = nn.Sequential(
             nn.Linear(width * 2, 128), nn.GELU(), nn.Linear(128, 1)
@@ -1166,12 +1159,9 @@ class AlphaRoco(nn.Module):
         with torch.no_grad():
             self.candidate_q[-1].weight.mul_(1e-2)
             self.candidate_q[-1].bias.mul_(1e-2)
-        self.effect_value_score = nn.Linear(1, 1)
         for layer in (
-            self.effect_base_score,
             self.effect_interaction_score,
             self.aux_effect_value[-1],
-            self.effect_value_score,
         ):
             nn.init.zeros_(layer.weight)
             nn.init.zeros_(layer.bias)
@@ -1218,6 +1208,8 @@ class AlphaRoco(nn.Module):
                 batch[f"{prefix}_skill_state_values"],
                 batch[f"{prefix}_skill_state_mask"],
             )
+            + self.effect_tag_projection(batch[f"{prefix}_skill_effect_tags"])
+            + self.skill_applied_projection(batch[f"{prefix}_skill_applied"])
         )
         skill_mask = batch[f"{prefix}_skill_mask"]
         skill_mean = (skills * skill_mask.unsqueeze(-1)).sum(dim=2) / skill_mask.sum(
@@ -1233,7 +1225,7 @@ class AlphaRoco(nn.Module):
                 ),
                 dim=-1,
             )
-        )
+        ) + self.effect_tag_projection(batch[f"{prefix}_effect_tags"])
         effect_mask = batch[f"{prefix}_effect_mask"]
         effect_mean = (effects * effect_mask.unsqueeze(-1)).sum(
             dim=2
@@ -1266,6 +1258,7 @@ class AlphaRoco(nn.Module):
                 batch[f"{prefix}_used_skill_replay"],
                 batch[f"{prefix}_used_skill_mask"],
             )
+            + self.buff_dense_projection(batch[f"{prefix}_buff_dense"])
         )
         return pet, skills
 
@@ -1318,18 +1311,12 @@ class AlphaRoco(nn.Module):
         roles = torch.stack((target.float(), active.float()), dim=-1)
         return head(torch.cat((expanded, action, current, roles), dim=-1))
 
-    def history_key(self, state, action, position):
-        positions = torch.as_tensor(
-            position, dtype=torch.long, device=state.device
-        ).clamp(0, self.position_embedding.num_embeddings - 1)
-        return self.history_key_norm(
-            state + action + self.position_embedding(positions)
-        )
-
-    def history_value(self, state, action):
-        return self.history_value_norm(state + action)
-
-    def forward(self, batch: dict, history: dict | None = None) -> dict:
+    def forward(
+        self,
+        batch: dict,
+        history: dict | None = None,
+        strategy: torch.Tensor | None = None,
+    ) -> dict:
         batch_size = batch["phase"].shape[0]
         device = batch["phase"].device
         is_lead = batch["phase_is_lead"]
@@ -1342,11 +1329,42 @@ class AlphaRoco(nn.Module):
             positions.clamp(0, self.position_embedding.num_embeddings - 1)
         )
         (
-            opponent_logits,
+            public_state,
+            public_pets,
+            opponent_action_encodings,
+        ) = self.opponent.encode(batch, history, position_embedding)
+        resonance_logits = self.aux_opponent_resonance(public_state.detach())
+        resonance_belief = torch.softmax(resonance_logits, dim=-1)
+        joint_logits = self.aux_opponent_joint(public_state.detach())
+        joint_belief = torch.softmax(joint_logits, dim=-1)
+        public_allowed = batch["enemy_bloodline_allowed"][
+            :, : public_pets.shape[1], :
+        ]
+        public_allowed = public_allowed | (~public_allowed.any(dim=-1, keepdim=True))
+        public_bloodline_belief = torch.softmax(
+            self.aux_opponent_bloodline(public_pets).masked_fill(
+                ~public_allowed, -torch.inf
+            ),
+            dim=-1,
+        )
+        public_pet_mask = batch["public_pet_mask"][:, : public_pets.shape[1]]
+        public_bloodline_embedding = (
+            (public_bloodline_belief @ self.bloodline_embedding.weight)
+            * public_pet_mask.unsqueeze(-1)
+        ).sum(dim=1) / public_pet_mask.sum(dim=1, keepdim=True).clamp_min(1)
+        opponent_logits = self.opponent.score(
+            batch,
             public_state,
             opponent_action_encodings,
-            public_history,
-        ) = self.opponent(batch, history, position_embedding)
+            tuple(
+                value.detach()
+                for value in (
+                    public_bloodline_embedding,
+                    resonance_belief @ self.resonance_belief_embedding.weight,
+                    joint_belief @ self.joint_belief_embedding.weight,
+                )
+            ),
+        )
         own, own_skills = self._pets(batch, "own")
         enemy, _ = self._pets(batch, "enemy")
         own = own[:, :6]
@@ -1359,7 +1377,7 @@ class AlphaRoco(nn.Module):
             self.spirit_embedding,
             self.trait_embedding,
             self.skill_embedding,
-        )
+        ) + self.effect_tag_projection(batch["event_effect_tags"])
         event_tokens = chunked_event_attention(
             event_tokens,
             event_mask,
@@ -1395,7 +1413,9 @@ class AlphaRoco(nn.Module):
         enemy = enemy + self.bloodline_projection(
             bloodline_belief @ self.bloodline_embedding.weight
         )
-        fields = self.field_encoder(batch["fields"])
+        fields = self.field_encoder(batch["fields"]) + self.effect_tag_projection(
+            batch["field_tags"]
+        )
         resonance = self.resonance_encoder(
             torch.stack((batch["own_resonance"], batch["enemy_resonance"]), dim=1)
         )
@@ -1421,22 +1441,10 @@ class AlphaRoco(nn.Module):
         lead_state = self.lead_attention(tokens, token_mask)[:, 0] + event_delta
         battle_state = self.battle_attention(tokens, token_mask)[:, 0] + event_delta
         state = torch.where(is_lead[:, None], lead_state, battle_state)
-        own_history = self.self_history(
-            state + position_embedding,
-            None if history is None else history["own_keys"],
-            None if history is None else history["own_values"],
-            None if history is None else history["own_mask"],
-        )
-        battle_context = self.context(
-            torch.cat((battle_state, own_history, public_history.detach()), dim=-1)
-        )
-        resonance_logits = self.aux_opponent_resonance(public_state.detach())
-        resonance_belief = torch.softmax(resonance_logits, dim=-1)
+        battle_context = self.context(battle_state)
         battle_context = battle_context + self.resonance_belief_projection(
             resonance_belief @ self.resonance_belief_embedding.weight
         )
-        joint_logits = self.aux_opponent_joint(public_state.detach())
-        joint_belief = torch.softmax(joint_logits, dim=-1)
         battle_context = battle_context + self.joint_belief_projection(
             joint_belief @ self.joint_belief_embedding.weight
         )
@@ -1483,6 +1491,13 @@ class AlphaRoco(nn.Module):
             + self.team_context_projection(own.mean(dim=1, keepdim=True))
             + self.candidate_team_projection(team_context)
             + self.candidate_target_projection(batch["own_candidate_targets"])
+        )
+        action_embeddings = action_embeddings + _masked_attention(
+            self.candidate_event_attention,
+            action_embeddings,
+            event_tokens,
+            event_tokens,
+            event_mask,
         )
         kind = candidates[..., 0].long()
         skill_index = candidates[..., 8].long()
@@ -1538,15 +1553,6 @@ class AlphaRoco(nn.Module):
             batch["enemy_active"],
             False,
         )
-        candidate_pet_delta_score = self.candidate_pet_delta_score(
-            torch.cat(
-                (
-                    candidate_pet_delta_own.detach().flatten(2),
-                    candidate_pet_delta_enemy.detach().flatten(2),
-                ),
-                dim=-1,
-            )
-        ).squeeze(-1)
         trait_pet_trigger = self.candidate_trait_trigger_pet(pet_tokens)
         trait_action_trigger = self.candidate_trait_trigger_action(
             action_embeddings
@@ -1666,29 +1672,52 @@ class AlphaRoco(nn.Module):
             outcome_opponent,
         )
         lead_context = lead_state + self.lead_opponent_projection(opponent_lead)
-        lead_logits = self.lead_score(
-            torch.cat(
-                (own_action_pet, lead_context.unsqueeze(1).expand_as(own_action_pet)),
-                dim=-1,
-            )
-        ).squeeze(-1)
-        base_logits = (
-            self.base_score(
+        strategy_logits = self.strategy_head(lead_context)
+        strategy_index = (
+            strategy
+            if strategy is not None
+            else strategy_logits.argmax(dim=-1)
+        )
+        strategy_embedding = self.strategy_embedding(strategy_index)
+        strategy_pair = torch.stack(
+            [
+                self.strategy_value_head(
+                    torch.cat(
+                        (
+                            lead_context,
+                            self.strategy_embedding(torch.full_like(strategy_index, z)),
+                        ),
+                        dim=-1,
+                    )
+                ).squeeze(-1)
+                for z in (0, 1)
+            ],
+            dim=-1,
+        )
+        strategy_value = strategy_pair.gather(1, strategy_index[:, None]).squeeze(-1)
+        lead_context = lead_context + strategy_embedding
+        lead_features = torch.cat(
+            (
+                lead_context.unsqueeze(1).expand_as(own_action_pet),
+                own_action_pet,
+                strategy_embedding.unsqueeze(1).expand_as(own_action_pet),
+                strategy_value[:, None, None].expand(
+                    -1, own_action_pet.shape[1], 1
+                ),
+            ),
+            dim=-1,
+        )
+        lead_q_value = self.lead_q(lead_features).squeeze(-1)
+        lead_logits = (
+            self.lead_score(
                 torch.cat(
-                    (
-                        plan_context.unsqueeze(1).expand_as(action_embeddings),
-                        action_embeddings,
-                    ),
+                    (own_action_pet, lead_context.unsqueeze(1).expand_as(own_action_pet)),
                     dim=-1,
                 )
             ).squeeze(-1)
-            + self.effect_base_score(effect_feature).squeeze(-1) * is_effect
-            + self.candidate_trait_score(
-                torch.sigmoid(candidate_trait_trigger)
-            ).squeeze(-1)
-            + self.effect_value_score(effect_value.unsqueeze(-1)).squeeze(-1)
+            + self.config.lead_q_scale * lead_q_value.detach()
         )
-        base_logits = base_logits + 0.5 * candidate_q.detach() * (~is_lead[:, None])
+        action_mask = batch["action_mask"]
         q = opponent_q
         pair_context = battle_context[:, None, None, :].expand(
             -1, action_embeddings.shape[1], opponent_actions.shape[1], -1
@@ -1716,10 +1745,52 @@ class AlphaRoco(nn.Module):
         interactions = (interactions + effect_interactions).masked_fill(
             ~batch["opponent_mask"][:, None, :], 0.0
         )
-        battle_base_logits = base_logits + candidate_pet_delta_score + outcome_score
-        battle_logits = battle_base_logits + (interactions * q[:, None, :]).sum(
-            dim=-1
+        pet_buff_index = candidates[..., 1].long().clamp(
+            0, batch["own_buff_dense"].shape[1] - 1
         )
+        candidate_buff = batch["own_buff_dense"].gather(
+            1, pet_buff_index.unsqueeze(-1).expand(-1, -1, 75)
+        )
+        applied_valid = (
+            (kind == SKILL_ACTION)
+            & (skill_index >= 0)
+            & (skill_index < batch["own_skill_applied"].shape[2])
+        )
+        applied_index = skill_index.clamp(0, batch["own_skill_applied"].shape[2] - 1)
+        candidate_applied = (
+            batch["own_skill_applied"]
+            .gather(
+                1,
+                pet_buff_index[:, :, None, None].expand(
+                    -1, -1, batch["own_skill_applied"].shape[2], 45
+                ),
+            )
+            .gather(2, applied_index[:, :, None, None].expand(-1, -1, 1, 45))
+            .squeeze(2)
+        ) * applied_valid.unsqueeze(-1)
+        base_features = torch.cat(
+            (
+                plan_context.unsqueeze(1).expand_as(action_embeddings),
+                action_embeddings,
+                candidate_buff,
+                candidate_applied,
+                effect_feature,
+                torch.sigmoid(candidate_trait_trigger),
+                effect_value.unsqueeze(-1),
+                self.outcome_feature_projection(outcome_delta.flatten(2)),
+                strategy_embedding.unsqueeze(1).expand_as(action_embeddings),
+            ),
+            dim=-1,
+        )
+        base_score = self.base_score(base_features).squeeze(-1)
+        battle_base_logits = (
+            self.config.candidate_base_scale * base_score
+            + self.config.candidate_q_scale
+            * _candidate_zscore(candidate_q.detach(), action_mask)
+        )
+        battle_logits = battle_base_logits + self.config.candidate_interaction_scale * (
+            interactions * q[:, None, :]
+        ).sum(dim=-1)
         logits = torch.where(is_lead[:, None], lead_logits, battle_logits)
         if not batch["action_mask"].any(dim=1).all():
             raise ValueError("each sample requires at least one own action candidate")
@@ -1743,6 +1814,10 @@ class AlphaRoco(nn.Module):
             ),
             "ko": self.aux_ko(battle_context),
             "lead_advantage": self.aux_lead_advantage(lead_context).squeeze(-1),
+            "lead_q": lead_q_value,
+            "strategy_logits": strategy_logits,
+            "strategy_value": strategy_pair,
+            "strategy": strategy_index,
             "pet_delta_own": self.aux_pet_delta_own(
                 torch.cat(
                     (
@@ -1888,8 +1963,6 @@ class AlphaRoco(nn.Module):
             "state": state,
             "lead_state": lead_state,
             "battle_state": battle_state,
-            "own_history_context": own_history,
-            "public_history_context": public_history,
             "public_state": public_state,
             "opponent_action_encodings": opponent_action_encodings,
         }

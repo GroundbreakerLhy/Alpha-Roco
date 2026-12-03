@@ -1,0 +1,627 @@
+{
+  "mark": {
+    "0": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "1": {
+      "timing": [
+        "ON_ENTER"
+      ],
+      "effects": [
+        {
+          "type": "FIXED_HP_LOSS",
+          "params": [
+            "pct_per_stack",
+            "after_leave"
+          ],
+          "target": "incoming"
+        }
+      ]
+    },
+    "2": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "self"
+        },
+        {
+          "type": "ENERGY_COST_MOD",
+          "params": [
+            "value_per_stack",
+            "debuff"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "3": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "flat_per_stack",
+            "debuff"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "4": {
+      "timing": [
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "DOT",
+          "params": [
+            "pct_per_stack",
+            "element"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "5": {
+      "timing": [
+        "ON_ENTER"
+      ],
+      "effects": [
+        {
+          "type": "ENERGY_LOSS",
+          "params": [
+            "value_per_stack",
+            "after_leave"
+          ],
+          "target": "incoming"
+        }
+      ]
+    },
+    "6": {
+      "timing": [
+        "ON_ENTER"
+      ],
+      "effects": [
+        {
+          "type": "GRANT_BURST",
+          "params": [
+            "power_flat_per_stack"
+          ],
+          "target": "incoming"
+        }
+      ]
+    },
+    "7": {
+      "timing": [
+        "ON_HIT"
+      ],
+      "effects": [
+        {
+          "type": "EXTRA_HIT_DAMAGE",
+          "params": [
+            "power_quad",
+            "power_linear",
+            "power_flat",
+            "consume_all",
+            "element"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "8": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "EXTRA_BUFF_LAYER",
+          "params": [
+            "layers_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "9": {
+      "timing": [
+        "ON_USE_SKILL"
+      ],
+      "effects": [
+        {
+          "type": "GRANT_BUFF",
+          "params": [
+            "stat",
+            "layers_per_stack",
+            "energy_cost_eq"
+          ],
+          "target": "self"
+        },
+        {
+          "type": "GRANT_BUFF",
+          "params": [
+            "stat",
+            "layers_per_stack",
+            "energy_cost_eq"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "10": {
+      "timing": [
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "ENERGY_GAIN",
+          "params": [
+            "value_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "11": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "ENERGY_COST_MOD",
+          "params": [
+            "value_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "12": {
+      "timing": [
+        "ON_USE_SKILL"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "pct_per_stack",
+            "first_only"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "13": {
+      "timing": [
+        "ON_ENTER"
+      ],
+      "effects": [
+        {
+          "type": "RANDOM_DEBUFF",
+          "params": [
+            "count",
+            "layers",
+            "pool",
+            "after_leave"
+          ],
+          "target": "incoming"
+        }
+      ]
+    }
+  },
+  "buff": {
+    "atk": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "spatk": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "def": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "spdef": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "speed": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "flat_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "speed_percent": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "STAT_MOD",
+          "params": [
+            "stat",
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "skill_power_percent": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "skill_power_flat": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "flat_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "hit_count_percent": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "HIT_COUNT_MOD",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "hit_count_flat": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "HIT_COUNT_MOD",
+          "params": [
+            "flat_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "next_attack_power_percent": {
+      "timing": [
+        "ON_USE_SKILL"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "pct_per_stack",
+            "once"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "next_attack_power_flat": {
+      "timing": [
+        "ON_USE_SKILL"
+      ],
+      "effects": [
+        {
+          "type": "POWER_MOD",
+          "params": [
+            "flat_per_stack",
+            "once"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "lifesteal": {
+      "timing": [
+        "ON_HIT"
+      ],
+      "effects": [
+        {
+          "type": "LIFESTEAL",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "energy_cost": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "ENERGY_COST_MOD",
+          "params": [
+            "value_per_stack",
+            "debuff"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "priority": {
+      "timing": [
+        "ON_TURN_START"
+      ],
+      "effects": [
+        {
+          "type": "PRIORITY_MOD",
+          "params": [
+            "value_per_stack",
+            "once"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "priority_debuff": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "PRIORITY_MOD",
+          "params": [
+            "value_per_stack",
+            "debuff"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "poison": {
+      "timing": [
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "DOT",
+          "params": [
+            "pct_per_stack",
+            "element"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "burn": {
+      "timing": [
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "DOT",
+          "params": [
+            "pct_per_stack",
+            "element",
+            "decay_half"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "dizzy": {
+      "timing": [
+        "ON_TURN_START",
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "SKIP_ACTION",
+          "params": [
+            "turns_per_stack"
+          ],
+          "target": "self"
+        },
+        {
+          "type": "STACK_DECAY",
+          "params": [
+            "per_turn"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "leech": {
+      "timing": [
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "DOT",
+          "params": [
+            "pct_per_stack",
+            "element"
+          ],
+          "target": "self"
+        },
+        {
+          "type": "HEAL",
+          "params": [
+            "pct_per_stack"
+          ],
+          "target": "source"
+        }
+      ]
+    },
+    "freeze": {
+      "timing": [
+        "ON_HP_CHANGE"
+      ],
+      "effects": [
+        {
+          "type": "EXECUTE",
+          "params": [
+            "pct_per_stack",
+            "element",
+            "permanent"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "cute": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "DEVOLVE",
+          "params": [
+            "stages_per_stack",
+            "permanent"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "lock": {
+      "timing": [
+        "PASSIVE",
+        "ON_TURN_END"
+      ],
+      "effects": [
+        {
+          "type": "CANNOT_SWITCH",
+          "params": [],
+          "target": "self"
+        },
+        {
+          "type": "STACK_DECAY",
+          "params": [
+            "per_turn"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "lightning": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "DIRECT_DAMAGE",
+          "params": [
+            "pct",
+            "element",
+            "threshold",
+            "consume_all"
+          ],
+          "target": "self"
+        }
+      ]
+    },
+    "overload": {
+      "timing": [
+        "PASSIVE"
+      ],
+      "effects": [
+        {
+          "type": "EXTRA_USE",
+          "params": [
+            "value_per_stack",
+            "consume_energy"
+          ],
+          "target": "self"
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import hashlib
 import json
@@ -68,7 +69,15 @@ from alpha_roco.rewards import (
     state_summary,
     switch_action_penalty,
 )
-from alpha_roco.inproc import InProcessSession
+from alpha_roco.inproc import (
+    SPIRITS,
+    InProcessSession,
+    _action,
+    _team_config,
+    make_team,
+)
+from sim.actions import enumerate_candidates
+from sim.battle import create_team_battle, state_to_dict, step as battle_step
 
 
 def _is_status_skill(encoder: ObservationEncoder, action: dict[str, Any]) -> bool:
@@ -201,10 +210,12 @@ def _forward(
     item: dict[str, Any],
     history: HistoryState | None,
     device: torch.device,
+    strategy: torch.Tensor | None = None,
 ):
     batch = collate_inputs([item], device)
     return batch, model(
         batch,
+        strategy=strategy,
         history=(
             None
             if history is None
@@ -217,6 +228,12 @@ def _forward(
     )
 
 
+def _drop_derived(item: dict[str, Any]) -> None:
+    for candidate in item["own_candidates"]:
+        candidate["numeric"][0] = 0.0
+        candidate["derived"] = [0.0] * len(candidate["derived"])
+
+
 def _sample_action(
     model: AlphaRoco,
     encoder: ObservationEncoder,
@@ -226,11 +243,40 @@ def _sample_action(
     reward_config: RewardConfig,
     generator: torch.Generator | None = None,
     status_explore: float = 0.0,
+    derived_dropout: float = 0.0,
 ):
     item = encoder.encode(request)
+    if (
+        request["phase"] == "action"
+        and derived_dropout > 0
+        and float(torch.rand((), generator=generator, device=device)) < derived_dropout
+    ):
+        _drop_derived(item)
     summary = state_summary(request["state"], request["side"], reward_config)
+    extras: dict[str, Any] = {}
     with torch.no_grad():
         batch, output = _forward(model, encoder, item, history, device)
+        if request["phase"] == "lead":
+            strategy_probabilities = torch.softmax(
+                output["aux"]["strategy_logits"], dim=-1
+            )
+            strategy_index = int(
+                torch.multinomial(
+                    strategy_probabilities[0], 1, generator=generator
+                ).item()
+            )
+            extras["strategy"] = strategy_index
+            extras["strategy_log_prob"] = float(
+                torch.log(strategy_probabilities[0, strategy_index]).item()
+            )
+            batch, output = _forward(
+                model,
+                encoder,
+                item,
+                history,
+                device,
+                strategy=torch.tensor([strategy_index], device=device),
+            )
         probabilities, log_probabilities = _masked_probabilities(
             output["logits"], batch["action_mask"]
         )
@@ -275,6 +321,7 @@ def _sample_action(
             "potential": potential(summary, reward_config),
             "action_kind": action.get("kind", ""),
             "action_key": action_key(action),
+            **extras,
             "exploration_bonus": 0.0,
             "trait_events": [],
         },
@@ -286,9 +333,7 @@ OPPONENT_DISTRIBUTION_MIN_MASS = 0.5
 
 def _map_opponent_distribution(candidates, distribution, keys):
     probabilities = dict(zip(keys, distribution))
-    mapped = [
-        probabilities.get(action_key(candidate), 0.0) for candidate in candidates
-    ]
+    mapped = [probabilities.get(action_key(candidate), 0.0) for candidate in candidates]
     total = sum(mapped)
     if total < OPPONENT_DISTRIBUTION_MIN_MASS:
         return None
@@ -356,6 +401,7 @@ def _collect_versus_game(
     opponent_sample: bool = False,
     game_index: int | None = None,
     status_explore: float = 0.0,
+    derived_dropout: float = 0.0,
 ) -> dict[str, Any]:
     episode: list[dict[str, Any]] = []
     histories = {"A": HistoryState(), "B": HistoryState()}
@@ -369,6 +415,8 @@ def _collect_versus_game(
     trait_effects = 0
     seen_trait_events = 0
     last_a_entry = None
+    battle_actions_b: list[dict[str, Any]] = []
+    lead_indices = None
     first_action = True
     last_action_kind = None
     with InProcessSession(
@@ -428,6 +476,7 @@ def _collect_versus_game(
                         reward_config,
                         generator=generator,
                         status_explore=status_explore,
+                        derived_dropout=derived_dropout,
                     )
                     entry["status"] = _is_status_skill(encoder, action)
                     entry["exploration_skill"] = _is_exploration_skill(encoder, action)
@@ -507,6 +556,46 @@ def _collect_versus_game(
                 entries_by_side,
                 distributions_by_side,
             )
+            if (
+                request_a is not None
+                and request_a["phase"] == "action"
+                and "A" in actions_by_side
+                and "B" in actions_by_side
+                and session.state is not None
+            ):
+                entries_by_side["A"]["candidate_values"] = _candidate_win_values(
+                    candidate,
+                    encoder,
+                    session.state,
+                    request_a["team"],
+                    _action(actions_by_side["B"]),
+                    device,
+                )
+            if (
+                request_a is not None
+                and request_a["phase"] == "lead"
+                and "A" in actions_by_side
+                and "B" in actions_by_side
+            ):
+                lead_indices = (
+                    int(
+                        actions_by_side["A"].get(
+                            "lead", actions_by_side["A"].get("pet_index", 0)
+                        )
+                    ),
+                    int(
+                        actions_by_side["B"].get(
+                            "lead", actions_by_side["B"].get("pet_index", 0)
+                        )
+                    ),
+                )
+            if (
+                request_a is not None
+                and request_a["phase"] == "action"
+                and "A" in actions_by_side
+                and "B" in actions_by_side
+            ):
+                battle_actions_b.append(copy.deepcopy(actions_by_side["B"]))
             for side, action in actions_by_side.items():
                 session.submit(side, action)
             last_a_entry = entries_by_side.get("A", last_a_entry)
@@ -515,6 +604,51 @@ def _collect_versus_game(
         raise RuntimeError(f"对局未得到有效终局结果：{winner!r}")
     if not episode:
         raise RuntimeError("candidate方本局没有决策记录")
+    lead_entry = next((entry for entry in episode if entry["phase"] == "lead"), None)
+    if (
+        lead_entry is not None
+        and lead_entry.get("strategy") is not None
+        and lead_indices is not None
+        and battle_actions_b
+    ):
+        lead_a, lead_b = lead_indices
+        team = _team_config(team_a)["team"]
+        strategy_values, strategy_stats = _simulate_values(
+            candidate,
+            encoder,
+            team_a,
+            team_b,
+            [(lead_a, lead_b, index) for index in range(2)],
+            battle_actions_b,
+            team,
+            device,
+        )
+        lead_values, _ = _simulate_values(
+            candidate,
+            encoder,
+            team_a,
+            team_b,
+            [(index, lead_b, lead_entry["strategy"]) for index in range(6)],
+            battle_actions_b,
+            team,
+            device,
+        )
+        strategy_center = sum(strategy_values) / len(strategy_values)
+        strategy_scale = (
+            sum((value - strategy_center) ** 2 for value in strategy_values)
+            / len(strategy_values)
+        ) ** 0.5 + 1e-6
+        lead_center = sum(lead_values) / len(lead_values)
+        lead_scale = (
+            sum((value - lead_center) ** 2 for value in lead_values) / len(lead_values)
+        ) ** 0.5 + 1e-6
+        lead_entry["strategy_values"] = [
+            (value - strategy_center) / strategy_scale for value in strategy_values
+        ]
+        lead_entry["lead_values"] = [
+            (value - lead_center) / lead_scale for value in lead_values
+        ]
+        lead_entry["strategy_stats"] = strategy_stats
     assign_rewards(episode, winner, gamma, reward_config)
     apply_repeat_penalty(episode, reward_config)
     apply_exploration_bonus(
@@ -535,7 +669,262 @@ def _collect_versus_game(
         "used_skill_ids": used_skill_ids,
         "effect_keys": effect_keys,
         "trait_effects": trait_effects,
+        "battle_actions_b": battle_actions_b,
+        "lead_indices": lead_indices,
     }
+
+
+def _battle_request(state, team):
+    candidates = [
+        candidate
+        for candidate in enumerate_candidates(state, "A", "action")
+        if candidate.get("kind") != "flee"
+    ]
+    if not candidates:
+        candidates = enumerate_candidates(state, "A", "replacement")
+        return {
+            "side": "A",
+            "phase": "replacement",
+            "state": state_to_dict(state, view_side="A"),
+            "candidates": candidates,
+            "team": team,
+            "opponent_team": None,
+            "public_state": None,
+            "events": [],
+            "private_events": [],
+        }
+    return {
+        "side": "A",
+        "phase": "action",
+        "state": state_to_dict(state, view_side="A"),
+        "candidates": candidates,
+        "team": team,
+        "opponent_team": None,
+        "public_state": None,
+        "events": [],
+        "private_events": [],
+    }
+
+
+def _simulate_values(
+    model, encoder, team_a, team_b, objectives, actual_b, team, device
+):
+    config_a = _team_config(team_a)
+    config_b = _team_config(team_b)
+    pets_a = make_team("A", config_a["team"], SPIRITS)
+    pets_b = make_team("B", config_b["team"], SPIRITS)
+    states = []
+    for lead_a, lead_b, _ in objectives:
+        state = create_team_battle(
+            copy.deepcopy(pets_a),
+            copy.deepcopy(pets_b),
+            active_a=lead_a,
+            active_b=lead_b,
+        )
+        state.resonance_magic["A"] = config_a.get("resonance")
+        state.resonance_magic["B"] = config_b.get("resonance")
+        states.append(state)
+    values = [None] * len(objectives)
+    stats = [{"damage_hits": 0, "trait_activations": 0} for _ in objectives]
+    turns = [0] * len(objectives)
+    active = list(range(len(objectives)))
+    for turn in range(50):
+        if not active or turn >= len(actual_b):
+            break
+        requests = [_battle_request(states[k], team) for k in active]
+        batch = collate_inputs(
+            [encoder.encode(request) for request in requests], device
+        )
+        strategy = torch.tensor(
+            [objectives[k][2] for k in active], dtype=torch.long, device=device
+        )
+        with torch.no_grad():
+            output = model(batch, history=None, strategy=strategy)
+        choices = (
+            output["logits"]
+            .masked_fill(~batch["action_mask"], -1e9)
+            .argmax(-1)
+            .tolist()
+        )
+        next_active = []
+        for row, k in enumerate(active):
+            state = states[k]
+            candidates = [
+                candidate
+                for candidate in enumerate_candidates(state, "A", "action")
+                if candidate.get("kind") != "flee"
+            ]
+            if choices[row] >= len(candidates):
+                continue
+            action = candidates[choices[row]]
+            recorded = _action(actual_b[turn])
+            b_index = state.active["B"]
+            b_pet = state.teams["B"][b_index] if b_index >= 0 else None
+            if recorded.kind == "skill" and (
+                b_pet is None
+                or recorded.skill_index is None
+                or recorded.skill_index >= len(b_pet.skills)
+            ):
+                continue
+            seen = len(state.events)
+            states[k] = battle_step(state, _action(action), recorded)
+            state = states[k]
+            turns[k] += 1
+            for event in state.events[seen:]:
+                kind = event.get("kind")
+                source = event.get("source") or {}
+                target = event.get("target") or {}
+                if kind == "trait" and source.get("side") == "A":
+                    stats[k]["trait_activations"] += 1
+                elif (
+                    kind == "damage"
+                    and source.get("side") == "A"
+                    and target.get("side") == "B"
+                ):
+                    pet = (
+                        state.teams["B"][target.get("index", -1)]
+                        if 0 <= target.get("index", -1) < len(state.teams["B"])
+                        else None
+                    )
+                    if (
+                        pet is not None
+                        and float(event.get("value", 0)) >= 0.2 * pet.max_hp
+                    ):
+                        stats[k]["damage_hits"] += 1
+            if state.winner is not None:
+                values[k] = (
+                    1.0 if state.winner == "A" else -1.0 if state.winner == "B" else 0.0
+                )
+                continue
+            if (
+                action.get("kind") == "switch"
+                or state.paused_turn is not None
+                or any(state.pending_switch.values())
+            ):
+                continue
+            next_active.append(k)
+        active = next_active
+    pending = [k for k in range(len(objectives)) if values[k] is None]
+    if pending:
+        requests = [_battle_request(states[k], team) for k in pending]
+        batch = collate_inputs(
+            [encoder.encode(request) for request in requests], device
+        )
+        strategy = torch.tensor(
+            [objectives[k][2] for k in pending], dtype=torch.long, device=device
+        )
+        with torch.no_grad():
+            output = model(batch, history=None, strategy=strategy)
+        for row, k in enumerate(pending):
+            values[k] = float(output["win_value"][row])
+    for k in range(len(objectives)):
+        stats[k]["turns"] = max(turns[k], 1)
+    return values, stats
+
+
+def _lead_values(model, encoder, team_a, team_b, lead_b, team, device):
+    config_a = _team_config(team_a)
+    config_b = _team_config(team_b)
+    pets_a = make_team("A", config_a["team"], SPIRITS)
+    pets_b = make_team("B", config_b["team"], SPIRITS)
+    items = []
+    for index in range(len(pets_a)):
+        state = create_team_battle(
+            copy.deepcopy(pets_a),
+            copy.deepcopy(pets_b),
+            active_a=index,
+            active_b=lead_b,
+        )
+        state.resonance_magic["A"] = config_a.get("resonance")
+        state.resonance_magic["B"] = config_b.get("resonance")
+        items.append(
+            encoder.encode(
+                {
+                    "side": "A",
+                    "phase": "action",
+                    "state": state_to_dict(state, view_side="A"),
+                    "candidates": enumerate_candidates(state, "A", "action"),
+                    "team": team,
+                    "opponent_team": None,
+                    "public_state": None,
+                    "events": [],
+                    "private_events": [],
+                }
+            )
+        )
+    batch = collate_inputs(items, device)
+    with torch.no_grad():
+        output = model(batch, history=None)
+    lead_values = output["win_value"]
+    center = lead_values.mean()
+    scale = lead_values.std(unbiased=False) + 1e-6
+    return ((lead_values - center) / scale).tolist()
+
+
+def _candidate_win_values(model, encoder, state, team, action_b, device):
+    candidates = [
+        candidate
+        for candidate in enumerate_candidates(state, "A", "action")
+        if candidate.get("kind") != "flee"
+    ]
+    values = [0.0] * len(candidates)
+    items = []
+    slots = []
+    b_index = state.active["B"]
+    b_pet = state.teams["B"][b_index] if b_index >= 0 else None
+    if action_b.kind == "skill" and (
+        b_pet is None
+        or action_b.skill_index is None
+        or action_b.skill_index >= len(b_pet.skills)
+    ):
+        return values
+    for index, candidate in enumerate(candidates):
+        outcome = battle_step(copy.deepcopy(state), _action(candidate), action_b)
+        if outcome.winner is not None:
+            values[index] = (
+                1.0 if outcome.winner == "A" else -1.0 if outcome.winner == "B" else 0.0
+            )
+            continue
+        next_candidates = [
+            option
+            for option in enumerate_candidates(outcome, "A", "action")
+            if option.get("kind") != "flee"
+        ]
+        phase = "action"
+        if not next_candidates:
+            next_candidates = [
+                option
+                for option in enumerate_candidates(outcome, "A", "replacement")
+                if option.get("kind") != "flee"
+            ]
+            phase = "replacement"
+        if not next_candidates:
+            continue
+        items.append(
+            encoder.encode(
+                {
+                    "side": "A",
+                    "phase": phase,
+                    "state": state_to_dict(outcome, view_side="A"),
+                    "candidates": next_candidates,
+                    "team": team,
+                    "opponent_team": None,
+                    "public_state": None,
+                    "events": [],
+                    "private_events": [],
+                }
+            )
+        )
+        slots.append(index)
+    if items:
+        batch = collate_inputs(items, device)
+        with torch.no_grad():
+            output = model(batch, history=None)
+        for slot, value in zip(slots, output["win_value"].tolist(), strict=True):
+            values[slot] = float(value)
+    center = sum(values) / len(values)
+    scale = (sum((value - center) ** 2 for value in values) / len(values)) ** 0.5 + 1e-6
+    return [(value - center) / scale for value in values]
 
 
 def _effect_vector(
@@ -773,10 +1162,9 @@ def _assign_aux_targets(
                 trait_target_mask[source][
                     (0 if target_side == "A" else 6) + target_index
                 ] = 1.0
-        for source_side, source_index, target_side, target_index, _ in (
-            set(after.get("trait_buff_targets", ()))
-            - set(before.get("trait_buff_targets", ()))
-        ):
+        for source_side, source_index, target_side, target_index, _ in set(
+            after.get("trait_buff_targets", ())
+        ) - set(before.get("trait_buff_targets", ())):
             if source_side not in ("A", "B") or target_side not in ("A", "B"):
                 continue
             if not (0 <= source_index < 6 and 0 <= target_index < 6):
@@ -813,8 +1201,8 @@ def _assign_aux_targets(
                 ):
                     outcome_target_mask = list(trait_target_mask[pet_index])
                     outcome_target_present = True
-        applied_kind, applied_target, applied_target_present = (
-            _applied_effect_targets(before, after, encoder)
+        applied_kind, applied_target, applied_target_present = _applied_effect_targets(
+            before, after, encoder
         )
         entry["aux_target"] = {
             "damage_dealt": max(0.0, before["enemy_hp"] - after["enemy_hp"]),
@@ -845,9 +1233,7 @@ def _assign_aux_targets(
         entry["effect_value_target"] = (
             effect_values[index + 1] if index + 1 < len(effect_values) else 0.0
         ) - effect_values[index]
-    lead_entry = next(
-        (entry for entry in episode if entry["phase"] == "lead"), None
-    )
+    lead_entry = next((entry for entry in episode if entry["phase"] == "lead"), None)
     if lead_entry is not None and battle_entries:
         lead_entry["lead_advantage"] = battle_entries[0]["potential"]
 
@@ -964,9 +1350,11 @@ def _batched_episode_steps(
         )
         batch["opponent_action_index"] = torch.tensor(
             [
-                -1
-                if episodes[index][step]["opponent_action"] is None
-                else episodes[index][step]["opponent_action"]
+                (
+                    -1
+                    if episodes[index][step]["opponent_action"] is None
+                    else episodes[index][step]["opponent_action"]
+                )
                 for index in active
             ],
             dtype=torch.long,
@@ -974,6 +1362,11 @@ def _batched_episode_steps(
         )
         output = model(
             batch,
+            strategy=torch.tensor(
+                [episodes[index][step].get("strategy", 0) for index in active],
+                dtype=torch.long,
+                device=device,
+            ),
             history=collate_histories(
                 [histories[index] for index in active],
                 device,
@@ -1054,6 +1447,170 @@ def _assign_plan_targets(
             )
 
 
+def _outcome_std(
+    episodes: list[list[dict[str, Any]]], device: torch.device
+) -> torch.Tensor:
+    """结果头逐属性的批内真实标准差。"""
+    targets = []
+    masks = []
+    for episode in episodes:
+        for entry in episode:
+            aux_target = entry.get("aux_target")
+            if aux_target is None:
+                continue
+            targets.append(aux_target["outcome_target"])
+            masks.append(aux_target["outcome_mask"])
+    shape = (len(targets), 12, len(PET_STATE_ATTRIBUTE_KEYS))
+    values = torch.tensor(targets, dtype=torch.float32, device=device).reshape(shape)
+    valid = torch.tensor(masks, dtype=torch.bool, device=device).reshape(shape[:2])
+    valid = valid.unsqueeze(-1)
+    count = valid.sum(dim=(0, 1))
+    mean = (values * valid).sum(dim=(0, 1)) / count.clamp_min(1)
+    variance = ((values - mean).pow(2) * valid).sum(dim=(0, 1)) / count.clamp_min(1)
+    return variance.sqrt()
+
+
+GRADIENT_GROUPS = (
+    ("tag", ("effect_tag_projection.",)),
+    ("outcome", ("outcome_head.", "outcome_feature_projection.")),
+    (
+        "score",
+        (
+            "base_score.",
+            "candidate_q.",
+            "interaction_score.",
+            "effect_interaction_score.",
+        ),
+    ),
+    ("value", ("battle_value.", "win_value.")),
+    (
+        "lead",
+        (
+            "lead_attention.",
+            "lead_q.",
+            "lead_score.",
+            "lead_value.",
+            "lead_opponent_projection.",
+        ),
+    ),
+    (
+        "strategy",
+        ("strategy_embedding.", "strategy_head.", "strategy_value_head."),
+    ),
+    (
+        "aux",
+        (
+            "aux_",
+            "applied_effect_",
+            "candidate_trait_",
+            "candidate_pet_delta_",
+            "joint_belief_",
+            "resonance_belief_",
+            "effect_trait_projection.",
+            "effect_projection.",
+        ),
+    ),
+    (
+        "backbone",
+        (
+            "action_skill.",
+            "battle_attention.",
+            "bloodline_embedding.",
+            "bloodline_projection.",
+            "buff_dense_projection.",
+            "candidate_encoder.",
+            "candidate_event_attention.",
+            "candidate_magic_embedding.",
+            "candidate_magic_projection.",
+            "candidate_target_projection.",
+            "candidate_team_attention.",
+            "candidate_team_projection.",
+            "context.",
+            "decision.",
+            "effect_embedding.",
+            "effect_encoder.",
+            "element_embedding.",
+            "event_attention.",
+            "event_chunk_attention.",
+            "event_chunk_projection.",
+            "event_encoder.",
+            "event_pet_cross.",
+            "event_summary_projection.",
+            "field_encoder.",
+            "long_plan_action_head.",
+            "long_plan_encoder.",
+            "nature_embedding.",
+            "opponent_skill_descriptor.",
+            "pet_encoder.",
+            "pet_state_descriptor.",
+            "plan_score_projection.",
+            "position_embedding.",
+            "resonance_encoder.",
+            "short_plan_action_head.",
+            "short_plan_encoder.",
+            "skill_applied_projection.",
+            "skill_category.",
+            "skill_descriptor.",
+            "skill_embedding.",
+            "skill_encoder.",
+            "skill_history_encoder.",
+            "skill_state_descriptor.",
+            "spirit_embedding.",
+            "team_context_projection.",
+            "trait_embedding.",
+            "trait_projection.",
+        ),
+    ),
+)
+GRADIENT_GROUP_CLIP = 1.0
+
+
+def _grad_norm(parameters) -> torch.Tensor:
+    total = None
+    for parameter in parameters:
+        if parameter.grad is None:
+            continue
+        square = parameter.grad.detach().pow(2).sum()
+        total = square if total is None else total + square
+    if total is None:
+        return torch.zeros((), device=parameters[0].device)
+    return total.sqrt()
+
+
+def _policy_gradient_groups(model: AlphaRoco) -> dict[str, list]:
+    opponent_ids = {id(parameter) for parameter in model.opponent_parameters()}
+    groups = {name: [] for name, _ in GRADIENT_GROUPS}
+    for name, parameter in model.named_parameters():
+        if id(parameter) in opponent_ids:
+            continue
+        group = next(
+            (
+                group_name
+                for group_name, prefixes in GRADIENT_GROUPS
+                if name.startswith(prefixes)
+            ),
+            None,
+        )
+        if group is None:
+            raise ValueError(f"未分组的策略参数：{name}")
+        groups[group].append(parameter)
+    return groups
+
+
+def _clip_policy_gradients(model: AlphaRoco, max_norm: float) -> tuple:
+    groups = _policy_gradient_groups(model)
+    parameters = [parameter for group in groups.values() for parameter in group]
+    raw_norm = _grad_norm(parameters)
+    group_norms = {
+        name: _grad_norm(group_parameters) for name, group_parameters in groups.items()
+    }
+    for group_parameters in groups.values():
+        torch.nn.utils.clip_grad_norm_(group_parameters, GRADIENT_GROUP_CLIP)
+    grouped_norm = _grad_norm(parameters)
+    torch.nn.utils.clip_grad_norm_(parameters, max_norm)
+    return grouped_norm, raw_norm, group_norms
+
+
 def _policy_update(
     model: AlphaRoco,
     optimizer: torch.optim.Optimizer,
@@ -1066,6 +1623,7 @@ def _policy_update(
 ) -> dict[str, float]:
     counts = _prepare_advantages(episodes, config, device)
     _assign_plan_targets(episodes, encoder, model.plan_vocab_size)
+    outcome_std = _outcome_std(episodes, device)
     policy_ids = {id(parameter) for parameter in model.policy_parameters()}
     opponent_params = list(model.opponent_parameters())
     _set_trainable(model, policy_ids)
@@ -1073,10 +1631,21 @@ def _policy_update(
         "policy": 0.0,
         "value": 0.0,
         "win_value": 0.0,
-        "win_value_accuracy": 0.0,
         "win_value_brier": 0.0,
         "candidate_q": 0.0,
-        "candidate_q_accuracy": 0.0,
+        "candidate_q_rank": 0.0,
+        "candidate_q_spread": 0.0,
+        "lead_q": 0.0,
+        "lead_q_rank": 0.0,
+        "lead_entropy": 0.0,
+        "strategy_value": 0.0,
+        "strategy_value_rank": 0.0,
+        "strategy_entropy": 0.0,
+        "strategy_max_prob": 0.0,
+        "ambush_damage_hits": 0.0,
+        "trait_activations": 0.0,
+        "strategy0_traits": 0.0,
+        "strategy1_hits": 0.0,
         "plan": 0.0,
         "plan_short_accuracy": 0.0,
         "plan_long_accuracy": 0.0,
@@ -1185,10 +1754,21 @@ def _policy_update(
                 "policy",
                 "value",
                 "win_value",
-                "win_value_accuracy",
                 "win_value_brier",
                 "candidate_q",
-                "candidate_q_accuracy",
+                "candidate_q_rank",
+                "candidate_q_spread",
+                "lead_q",
+                "lead_q_rank",
+                "lead_entropy",
+                "strategy_value",
+                "strategy_value_rank",
+                "strategy_entropy",
+                "strategy_max_prob",
+                "ambush_damage_hits",
+                "trait_activations",
+                "strategy0_traits",
+                "strategy1_hits",
                 "plan",
                 "plan_short_accuracy",
                 "plan_long_accuracy",
@@ -1250,6 +1830,7 @@ def _policy_update(
                 "candidate_pet_delta_baseline",
                 "outcome_delta",
                 "outcome_delta_baseline",
+                "outcome_zero_variance",
                 "outcome_target",
                 "outcome_target_baseline",
                 "joint",
@@ -1277,18 +1858,18 @@ def _policy_update(
                         ~mask, -torch.inf
                     ).softmax(dim=-1)
                     teacher_log = teacher_probs.clamp_min(1e-8).log()
-                    student_log = output["logits"].masked_fill(
-                        ~mask, -torch.inf
-                    ).log_softmax(dim=-1)
+                    student_log = (
+                        output["logits"]
+                        .masked_fill(~mask, -torch.inf)
+                        .log_softmax(dim=-1)
+                    )
                     teacher_log = teacher_log.masked_fill(~mask, 0.0)
                     student_log = student_log.masked_fill(~mask, 0.0)
                     teacher_kl = (
-                        teacher_probs * (teacher_log - student_log)
-                    ).sum(dim=-1).mean()
-                    scale = len(active) / max(len(chunk) * steps_total, 1)
-                    losses.append(
-                        teacher_kl * config.teacher_coefficient * scale
+                        (teacher_probs * (teacher_log - student_log)).sum(dim=-1).mean()
                     )
+                    scale = len(active) / max(len(chunk) * steps_total, 1)
+                    losses.append(teacher_kl * config.teacher_coefficient * scale)
                     sums["teacher_kl"] += (teacher_kl).detach() * scale
                 for phase in ("lead", "battle"):
                     positions = [
@@ -1333,7 +1914,10 @@ def _policy_update(
                 ]
                 if win_positions:
                     win_target = torch.tensor(
-                        [entries[position]["win_value_target"] for position in win_positions],
+                        [
+                            entries[position]["win_value_target"]
+                            for position in win_positions
+                        ],
                         dtype=torch.float32,
                         device=device,
                     )
@@ -1342,38 +1926,214 @@ def _policy_update(
                     scale = len(win_positions) / max(win_count, 1)
                     losses.append(win_loss * config.win_value_coefficient * scale)
                     sums["win_value"] += win_loss.detach() * scale
-                    sums["win_value_accuracy"] += (
-                        (win_prediction.sign() == win_target.sign())
-                        .float()
-                        .mean()
-                        .detach()
-                        * scale
-                    )
                     sums["win_value_brier"] += (
-                        ((win_prediction / 2.0 - win_target / 2.0) ** 2)
-                        .mean()
-                        .detach()
-                        * scale
-                    )
-                    selected_action = torch.tensor(
-                        [entries[position]["action"] for position in win_positions],
+                        (win_prediction / 2.0 - win_target / 2.0) ** 2
+                    ).mean().detach() * scale
+                    candidate_rows = [
+                        position
+                        for position in win_positions
+                        if entries[position].get("candidate_values")
+                    ]
+                    if candidate_rows:
+                        candidate_prediction = output["aux"]["candidate_q"][
+                            candidate_rows
+                        ]
+                        candidate_target = torch.zeros_like(candidate_prediction)
+                        target_mask = torch.zeros_like(
+                            candidate_prediction, dtype=torch.bool
+                        )
+                        for row, position in enumerate(candidate_rows):
+                            values = entries[position]["candidate_values"]
+                            length = min(len(values), candidate_prediction.shape[1])
+                            candidate_target[row, :length] = torch.tensor(
+                                values[:length],
+                                dtype=candidate_prediction.dtype,
+                                device=device,
+                            )
+                            target_mask[row, :length] = True
+                        candidate_loss = (
+                            (candidate_prediction - candidate_target).pow(2)
+                            * target_mask
+                        ).sum() / target_mask.sum().clamp_min(1)
+                        losses.append(
+                            candidate_loss * config.candidate_q_coefficient * scale
+                        )
+                        sums["candidate_q"] += candidate_loss.detach() * scale
+                        count = target_mask.sum(dim=1)
+                        prediction_masked = candidate_prediction * target_mask
+                        target_masked = candidate_target * target_mask
+                        prediction_mean = prediction_masked.sum(
+                            dim=1
+                        ) / count.clamp_min(1)
+                        target_mean = target_masked.sum(dim=1) / count.clamp_min(1)
+                        prediction_centered = (
+                            candidate_prediction - prediction_mean[:, None]
+                        ) * target_mask
+                        target_centered = (
+                            candidate_target - target_mean[:, None]
+                        ) * target_mask
+                        prediction_std = (
+                            prediction_centered.pow(2).sum(dim=1) / count.clamp_min(1)
+                        ).sqrt()
+                        target_std = (
+                            target_centered.pow(2).sum(dim=1) / count.clamp_min(1)
+                        ).sqrt()
+                        correlation = (
+                            (prediction_centered * target_centered).sum(dim=1)
+                            / count.clamp_min(1)
+                            / (prediction_std * target_std).clamp_min(1e-6)
+                        )
+                        valid_rank = (count >= 3) & (target_std > 1e-6)
+                        rank_mean = float(
+                            (
+                                (correlation * valid_rank).sum()
+                                / valid_rank.sum().clamp_min(1)
+                            ).detach()
+                        )
+                        spread_mean = float(
+                            prediction_std[count >= 2].mean().detach()
+                            if bool((count >= 2).any())
+                            else torch.zeros((), device=device)
+                        )
+                        sums["candidate_q_rank"] += rank_mean * scale
+                        sums["candidate_q_spread"] += spread_mean * scale
+                lead_rows = [
+                    position
+                    for position, entry in enumerate(entries)
+                    if entry.get("lead_values")
+                ]
+                if lead_rows:
+                    lead_prediction = output["aux"]["lead_q"][lead_rows]
+                    lead_target = torch.tensor(
+                        [entries[position]["lead_values"] for position in lead_rows],
+                        dtype=lead_prediction.dtype,
                         device=device,
                     )
-                    candidate_prediction = output["aux"]["candidate_q"][
-                        win_positions, selected_action
-                    ]
-                    candidate_loss = F.mse_loss(candidate_prediction, win_target)
+                    lead_loss = F.mse_loss(lead_prediction, lead_target)
+                    lead_scale = len(lead_rows) / max(len(episodes), 1)
+                    losses.append(lead_loss * config.lead_q_coefficient * lead_scale)
+                    sums["lead_q"] += lead_loss.detach() * lead_scale
+                    lead_target_centered = lead_target - lead_target.mean(
+                        dim=1, keepdim=True
+                    )
+                    lead_prediction_centered = lead_prediction - lead_prediction.mean(
+                        dim=1, keepdim=True
+                    )
+                    lead_correlation = (
+                        (lead_prediction_centered * lead_target_centered).sum(dim=1)
+                        / lead_target.shape[1]
+                        / (
+                            lead_prediction_centered.std(dim=1, unbiased=False)
+                            * lead_target_centered.std(dim=1, unbiased=False)
+                        ).clamp_min(1e-6)
+                    )
+                    valid_lead_rank = (
+                        lead_target_centered.std(dim=1, unbiased=False) > 1e-6
+                    )
+                    sums["lead_q_rank"] += (
+                        (lead_correlation * valid_lead_rank).sum()
+                        / valid_lead_rank.sum().clamp_min(1)
+                    ).detach().item() * lead_scale
+                    lead_probability = torch.softmax(
+                        output["logits"][lead_rows], dim=-1
+                    )
+                    sums["lead_entropy"] += (
+                        float(
+                            -(
+                                lead_probability
+                                * torch.log(lead_probability.clamp_min(1e-9))
+                            )
+                            .sum(dim=-1)
+                            .mean()
+                            .detach()
+                        )
+                        * lead_scale
+                    )
+                strategy_rows = [
+                    position
+                    for position, entry in enumerate(entries)
+                    if entry.get("strategy_values")
+                ]
+                if strategy_rows:
+                    strategy_prediction = output["aux"]["strategy_value"][strategy_rows]
+                    strategy_target = torch.tensor(
+                        [
+                            entries[position]["strategy_values"]
+                            for position in strategy_rows
+                        ],
+                        dtype=strategy_prediction.dtype,
+                        device=device,
+                    )
+                    strategy_loss = F.mse_loss(strategy_prediction, strategy_target)
+                    strategy_scale = len(strategy_rows) / max(len(episodes), 1)
                     losses.append(
-                        candidate_loss * config.candidate_q_coefficient * scale
+                        strategy_loss
+                        * config.strategy_value_coefficient
+                        * strategy_scale
                     )
-                    sums["candidate_q"] += candidate_loss.detach() * scale
-                    sums["candidate_q_accuracy"] += (
-                        (candidate_prediction.sign() == win_target.sign())
-                        .float()
+                    sums["strategy_value"] += strategy_loss.detach() * strategy_scale
+                    centered_prediction = (
+                        strategy_prediction
+                        - strategy_prediction.mean(dim=1, keepdim=True)
+                    )
+                    centered_target = strategy_target - strategy_target.mean(
+                        dim=1, keepdim=True
+                    )
+                    rank = (
+                        (centered_prediction * centered_target).sum(dim=1)
+                        / strategy_target.shape[1]
+                        / (
+                            centered_prediction.std(dim=1, unbiased=False)
+                            * centered_target.std(dim=1, unbiased=False)
+                        ).clamp_min(1e-6)
+                    )
+                    sums["strategy_value_rank"] += (
+                        float(rank.mean().detach()) * strategy_scale
+                    )
+                    strategy_probabilities = torch.softmax(
+                        output["aux"]["strategy_logits"][strategy_rows], dim=-1
+                    )
+                    strategy_entropy = (
+                        -(
+                            strategy_probabilities
+                            * torch.log(strategy_probabilities.clamp_min(1e-9))
+                        )
+                        .sum(dim=-1)
                         .mean()
-                        .detach()
-                        * scale
                     )
+                    losses.append(
+                        -strategy_entropy
+                        * config.strategy_entropy_coefficient
+                        * strategy_scale
+                    )
+                    sums["strategy_entropy"] += (
+                        float(strategy_entropy.detach()) * strategy_scale
+                    )
+                    sums["strategy_max_prob"] += (
+                        float(strategy_probabilities.max(dim=-1).values.mean().detach())
+                        * strategy_scale
+                    )
+                stat_rows = [
+                    (position, entry["strategy"])
+                    for position, entry in enumerate(entries)
+                    if entry.get("strategy_stats")
+                ]
+                if stat_rows:
+                    scale = len(stat_rows) / max(len(episodes), 1)
+
+                    def ratio(index, key):
+                        picked = [
+                            entry["strategy_stats"][index][key]
+                            / entry["strategy_stats"][index]["turns"]
+                            for entry in entries
+                            if entry.get("strategy_stats")
+                        ]
+                        return sum(picked) / len(picked)
+
+                    sums["ambush_damage_hits"] += ratio(0, "damage_hits") * scale
+                    sums["trait_activations"] += ratio(1, "trait_activations") * scale
+                    sums["strategy0_traits"] += ratio(0, "trait_activations") * scale
+                    sums["strategy1_hits"] += ratio(1, "damage_hits") * scale
                 short_positions = [
                     position
                     for position, entry in enumerate(entries)
@@ -1381,23 +2141,20 @@ def _policy_update(
                 ]
                 if short_positions:
                     short_target = torch.tensor(
-                        [entries[position]["plan_short_target"] for position in short_positions],
+                        [
+                            entries[position]["plan_short_target"]
+                            for position in short_positions
+                        ],
                         device=device,
                     )
                     short_logits = output["short_plan_logits"][short_positions]
                     short_loss = F.cross_entropy(short_logits, short_target)
                     short_scale = len(short_positions) / max(short_plan_count, 1)
-                    losses.append(
-                        short_loss * config.plan_coefficient * short_scale
-                    )
+                    losses.append(short_loss * config.plan_coefficient * short_scale)
                     sums["plan"] += short_loss.detach() * short_scale
                     sums["plan_short_accuracy"] += (
-                        (short_logits.argmax(dim=-1) == short_target)
-                        .float()
-                        .mean()
-                        .detach()
-                        * short_scale
-                    )
+                        short_logits.argmax(dim=-1) == short_target
+                    ).float().mean().detach() * short_scale
                 long_positions = [
                     position
                     for position, entry in enumerate(entries)
@@ -1405,7 +2162,10 @@ def _policy_update(
                 ]
                 if long_positions:
                     long_target = torch.tensor(
-                        [entries[position]["plan_long_target"] for position in long_positions],
+                        [
+                            entries[position]["plan_long_target"]
+                            for position in long_positions
+                        ],
                         device=device,
                     )
                     long_logits = output["long_plan_logits"][long_positions]
@@ -1417,12 +2177,8 @@ def _policy_update(
                     losses.append(long_loss * config.plan_coefficient * long_scale)
                     sums["plan"] += long_loss.detach() * long_scale
                     sums["plan_long_accuracy"] += (
-                        (long_logits.argmax(dim=-1) == long_target)
-                        .float()
-                        .mean()
-                        .detach()
-                        * long_scale
-                    )
+                        long_logits.argmax(dim=-1) == long_target
+                    ).float().mean().detach() * long_scale
                 aux_positions = [
                     position
                     for position, entry in enumerate(entries)
@@ -1462,9 +2218,7 @@ def _policy_update(
                     losses.append(damage * config.aux_coefficient * scale)
                     losses.append(ko * config.aux_coefficient * scale)
                     sums["damage"] += (damage).detach() * scale
-                    sums["damage_baseline"] += (
-                        (damage_baseline).detach() * scale
-                    )
+                    sums["damage_baseline"] += (damage_baseline).detach() * scale
                     sums["ko"] += (ko).detach() * scale
                     sums["ko_baseline"] += (ko_baseline).detach() * scale
                     effect_targets = torch.tensor(
@@ -1529,12 +2283,10 @@ def _policy_update(
                             losses.append(
                                 effect * config.effect_aux_coefficient * scale
                             )
-                            sums["effect_delta"] += (
-                                (effect).detach() * scale
-                            )
+                            sums["effect_delta"] += (effect).detach() * scale
                             sums["effect_delta_baseline"] += (
-                                (effect_baseline).detach() * scale
-                            )
+                                effect_baseline
+                            ).detach() * scale
                         change_target = effect_mask.float()
                         change_frequency = change_target.mean(dim=0).clamp_min(1e-3)
                         change_weight = (
@@ -1553,8 +2305,8 @@ def _policy_update(
                         losses.append(change * config.effect_aux_coefficient * scale)
                         sums["state_change"] += (change).detach() * scale
                         sums["state_change_baseline"] += (
-                            (change_baseline).detach() * scale
-                        )
+                            change_baseline
+                        ).detach() * scale
                     trait_logits = model.aux_trait_trigger(context)[trait_presence]
                     trigger_target = trait_targets[trait_presence]
                     trigger = F.binary_cross_entropy_with_logits(
@@ -1566,8 +2318,8 @@ def _policy_update(
                     losses.append(trigger * config.trait_aux_coefficient * scale)
                     sums["trait_trigger"] += (trigger).detach() * scale
                     sums["trait_trigger_baseline"] += (
-                        (trigger_baseline).detach() * scale
-                    )
+                        trigger_baseline
+                    ).detach() * scale
                     pet_trait_targets = torch.tensor(
                         [target["pet_trait_trigger"] for target in targets],
                         dtype=torch.float32,
@@ -1580,9 +2332,7 @@ def _policy_update(
                         ),
                         dim=1,
                     )[aux_positions]
-                    pet_trait_logits = output["aux"]["pet_trait_trigger"][
-                        aux_positions
-                    ]
+                    pet_trait_logits = output["aux"]["pet_trait_trigger"][aux_positions]
                     if pet_presence.any():
                         trigger_pets = F.binary_cross_entropy_with_logits(
                             pet_trait_logits[pet_presence],
@@ -1595,12 +2345,10 @@ def _policy_update(
                         losses.append(
                             trigger_pets * config.trait_aux_coefficient * scale
                         )
-                        sums["pet_trait_trigger"] += (
-                            (trigger_pets).detach() * scale
-                        )
+                        sums["pet_trait_trigger"] += (trigger_pets).detach() * scale
                         sums["pet_trait_trigger_baseline"] += (
-                            (trigger_pets_baseline).detach() * scale
-                        )
+                            trigger_pets_baseline
+                        ).detach() * scale
                     trait_mask = trait_targets.sum(dim=1) > 0
                     if trait_mask.any():
                         trait_weights = trait_targets[trait_mask]
@@ -1629,12 +2377,10 @@ def _policy_update(
                             losses.append(
                                 trait_effect * config.trait_aux_coefficient * scale
                             )
-                            sums["trait_effect"] += (
-                                (trait_effect).detach() * scale
-                            )
+                            sums["trait_effect"] += (trait_effect).detach() * scale
                             sums["trait_effect_baseline"] += (
-                                (trait_effect_baseline).detach() * scale
-                            )
+                                trait_effect_baseline
+                            ).detach() * scale
                 bloodline_mask = batch["enemy_bloodline_mask"][:, :6]
                 if bloodline_mask.any():
                     bloodline_targets = batch["enemy_bloodline_targets"][:, :6][
@@ -1648,9 +2394,7 @@ def _policy_update(
                     scale = len(active) / max(len(chunk) * steps_total, 1)
                     losses.append(bloodline * config.bloodline_aux_coefficient * scale)
                     sums["bloodline"] += (bloodline).detach() * scale
-                    sums["bloodline_baseline"] += (
-                        (bloodline_baseline).detach() * scale
-                    )
+                    sums["bloodline_baseline"] += (bloodline_baseline).detach() * scale
                 resonance_mask = batch["enemy_resonance_mask"]
                 if resonance_mask.any():
                     resonance_targets = batch["enemy_resonance_target"][resonance_mask]
@@ -1662,18 +2406,21 @@ def _policy_update(
                     scale = len(active) / max(len(chunk) * steps_total, 1)
                     losses.append(resonance * config.resonance_aux_coefficient * scale)
                     sums["resonance"] += (resonance).detach() * scale
-                    sums["resonance_baseline"] += (
-                        (resonance_baseline).detach() * scale
-                    )
+                    sums["resonance_baseline"] += (resonance_baseline).detach() * scale
                 joint_index = batch["enemy_active"].clamp(
                     0, batch["enemy_bloodline_targets"].shape[1] - 1
                 )
-                joint_bloodline = batch["enemy_bloodline_targets"].gather(
-                    1, joint_index.unsqueeze(1)
-                ).squeeze(1)
-                joint_mask = batch["enemy_bloodline_mask"].gather(
-                    1, joint_index.unsqueeze(1)
-                ).squeeze(1) & batch["enemy_resonance_mask"]
+                joint_bloodline = (
+                    batch["enemy_bloodline_targets"]
+                    .gather(1, joint_index.unsqueeze(1))
+                    .squeeze(1)
+                )
+                joint_mask = (
+                    batch["enemy_bloodline_mask"]
+                    .gather(1, joint_index.unsqueeze(1))
+                    .squeeze(1)
+                    & batch["enemy_resonance_mask"]
+                )
                 if joint_mask.any():
                     joint_targets = (
                         joint_bloodline[joint_mask] * 3
@@ -1687,9 +2434,7 @@ def _policy_update(
                     scale = len(active) / max(len(chunk) * steps_total, 1)
                     losses.append(joint * config.joint_aux_coefficient * scale)
                     sums["joint"] += (joint).detach() * scale
-                    sums["joint_baseline"] += (
-                        (joint_baseline).detach() * scale
-                    )
+                    sums["joint_baseline"] += (joint_baseline).detach() * scale
                 if aux_positions:
                     pet_target = torch.tensor(
                         [target["pet_delta"] for target in targets],
@@ -1708,10 +2453,7 @@ def _policy_update(
                         ),
                         dim=1,
                     )[:, :12]
-                    pet_error = (
-                        (pet_pred - pet_target).pow(2)
-                        * pet_mask.unsqueeze(-1)
-                    )
+                    pet_error = (pet_pred - pet_target).pow(2) * pet_mask.unsqueeze(-1)
                     pet_delta = pet_error.sum() / (
                         pet_mask.unsqueeze(-1).sum().clamp_min(1)
                     )
@@ -1719,15 +2461,9 @@ def _policy_update(
                         pet_target.pow(2) * pet_mask.unsqueeze(-1)
                     ).sum() / (pet_mask.unsqueeze(-1).sum().clamp_min(1))
                     scale = len(aux_positions) / max(aux_count, 1)
-                    losses.append(
-                        pet_delta * config.pet_delta_aux_coefficient * scale
-                    )
-                    sums["pet_delta"] += (
-                        (pet_delta).detach() * scale
-                    )
-                    sums["pet_delta_baseline"] += (
-                        (pet_delta_baseline).detach() * scale
-                    )
+                    losses.append(pet_delta * config.pet_delta_aux_coefficient * scale)
+                    sums["pet_delta"] += (pet_delta).detach() * scale
+                    sums["pet_delta_baseline"] += (pet_delta_baseline).detach() * scale
                     trait_target_mask = torch.tensor(
                         [target["trait_target_mask"] for target in targets],
                         dtype=torch.bool,
@@ -1749,45 +2485,36 @@ def _policy_update(
                         losses.append(
                             target_select * config.trait_aux_coefficient * scale
                         )
-                        sums["trait_target"] += (
-                            (target_select).detach() * scale
-                        )
+                        sums["trait_target"] += (target_select).detach() * scale
                         sums["trait_target_baseline"] += (
-                            (target_select_baseline).detach() * scale
-                        )
+                            target_select_baseline
+                        ).detach() * scale
                         pair_pred = output["aux"]["trait_target_delta"][aux_positions]
-                        pair_target = pet_target[:, None, :, :].expand(
-                            -1, 12, -1, -1
-                        )
+                        pair_target = pet_target[:, None, :, :].expand(-1, 12, -1, -1)
                         pair_mask = (
                             trait_target_mask
                             & actor_mask.unsqueeze(-1)
                             & pet_presence[:, None, :]
                         )
                         if pair_mask.any():
-                            pair_error = (
-                                (pair_pred - pair_target).pow(2)
-                                * pair_mask.unsqueeze(-1)
-                            )
+                            pair_error = (pair_pred - pair_target).pow(
+                                2
+                            ) * pair_mask.unsqueeze(-1)
                             target_delta = pair_error.sum() / (
                                 pair_mask.unsqueeze(-1).sum().clamp_min(1)
                             )
                             target_delta_baseline = (
                                 pair_target.pow(2) * pair_mask.unsqueeze(-1)
-                            ).sum() / (
-                                pair_mask.unsqueeze(-1).sum().clamp_min(1)
-                            )
+                            ).sum() / (pair_mask.unsqueeze(-1).sum().clamp_min(1))
                             losses.append(
-                                target_delta
-                                * config.trait_aux_coefficient
-                                * scale
+                                target_delta * config.trait_aux_coefficient * scale
                             )
                             sums["trait_target_delta"] += (
-                                (target_delta).detach() * scale
-                            )
+                                target_delta
+                            ).detach() * scale
                             sums["trait_target_delta_baseline"] += (
-                                (target_delta_baseline).detach() * scale
-                            )
+                                target_delta_baseline
+                            ).detach() * scale
                             source_own = torch.arange(12, device=device) < 6
                             target_own = source_own
                             for key, direction in (
@@ -1812,9 +2539,7 @@ def _policy_update(
                                     pair_target.pow(2) * directed.unsqueeze(-1)
                                 ).sum() / denominator
                                 sums[key] += (value).detach() * scale
-                                sums[f"{key}_baseline"] += (
-                                    (baseline).detach() * scale
-                                )
+                                sums[f"{key}_baseline"] += (baseline).detach() * scale
                     selected = torch.tensor(
                         [entries[position]["action"] for position in aux_positions],
                         device=device,
@@ -1826,15 +2551,13 @@ def _policy_update(
                     ).reshape(len(targets), 2, -1)
                     applied_kind_pred = output["aux"]["effect_kind_logits"][
                         aux_positions
-                    ][
-                        torch.arange(len(aux_positions), device=device), selected
-                    ]
-                    kind_frequency = applied_kind_target.float().mean(
-                        dim=0
-                    ).clamp_min(1e-3)
-                    kind_weight = (
-                        (1.0 - kind_frequency) / kind_frequency
-                    ).clamp(1.0, config.effect_kind_pos_weight)
+                    ][torch.arange(len(aux_positions), device=device), selected]
+                    kind_frequency = (
+                        applied_kind_target.float().mean(dim=0).clamp_min(1e-3)
+                    )
+                    kind_weight = ((1.0 - kind_frequency) / kind_frequency).clamp(
+                        1.0, config.effect_kind_pos_weight
+                    )
                     effect_kind = F.binary_cross_entropy_with_logits(
                         applied_kind_pred,
                         applied_kind_target,
@@ -1845,13 +2568,11 @@ def _policy_update(
                         applied_kind_target,
                         pos_weight=kind_weight,
                     )
-                    losses.append(
-                        effect_kind * config.effect_aux_coefficient * scale
-                    )
+                    losses.append(effect_kind * config.effect_aux_coefficient * scale)
                     sums["effect_kind"] += (effect_kind).detach() * scale
                     sums["effect_kind_baseline"] += (
-                        (effect_kind_baseline).detach() * scale
-                    )
+                        effect_kind_baseline
+                    ).detach() * scale
                     with torch.no_grad():
                         positive = applied_kind_pred[..., 3:] > 0
                         target_bool = applied_kind_target[..., 3:].bool()
@@ -1862,27 +2583,20 @@ def _policy_update(
                         accuracy_baseline = (~target_bool).float().mean()
                     sums["effect_kind_accuracy"] += accuracy * scale
                     sums["effect_kind_precision"] += precision * scale
-                    sums["effect_kind_accuracy_baseline"] += (
-                        accuracy_baseline * scale
-                    )
+                    sums["effect_kind_accuracy_baseline"] += accuracy_baseline * scale
                     applied_target_target = torch.tensor(
                         [target["applied_effect_target"] for target in targets],
                         dtype=torch.float32,
                         device=device,
                     )
                     applied_target_present = torch.tensor(
-                        [
-                            target["applied_effect_target_present"]
-                            for target in targets
-                        ],
+                        [target["applied_effect_target_present"] for target in targets],
                         dtype=torch.bool,
                         device=device,
                     )
                     applied_target_pred = output["aux"]["effect_target_logits"][
                         aux_positions
-                    ][
-                        torch.arange(len(aux_positions), device=device), selected
-                    ]
+                    ][torch.arange(len(aux_positions), device=device), selected]
                     if applied_target_present.any():
                         applied_target_loss = F.binary_cross_entropy_with_logits(
                             applied_target_pred[applied_target_present],
@@ -1895,77 +2609,62 @@ def _policy_update(
                             applied_target_target[applied_target_present],
                         )
                         losses.append(
-                            applied_target_loss
-                            * config.effect_aux_coefficient
-                            * scale
+                            applied_target_loss * config.effect_aux_coefficient * scale
                         )
-                        sums["effect_target"] += (
-                            (applied_target_loss).detach() * scale
-                        )
+                        sums["effect_target"] += (applied_target_loss).detach() * scale
                         sums["effect_target_baseline"] += (
-                            (applied_target_baseline).detach() * scale
-                        )
-                    candidate_trigger_pred = output["aux"][
-                        "candidate_trait_trigger"
-                    ][aux_positions][
-                        torch.arange(len(aux_positions), device=device), selected
-                    ]
+                            applied_target_baseline
+                        ).detach() * scale
+                    candidate_trigger_pred = output["aux"]["candidate_trait_trigger"][
+                        aux_positions
+                    ][torch.arange(len(aux_positions), device=device), selected]
                     if pet_presence.any():
                         candidate_trigger = F.binary_cross_entropy_with_logits(
                             candidate_trigger_pred[pet_presence],
                             pet_trait_targets[pet_presence],
                         )
-                        candidate_trigger_baseline = (
-                            F.binary_cross_entropy_with_logits(
-                                torch.zeros_like(candidate_trigger_pred[pet_presence]),
-                                pet_trait_targets[pet_presence],
-                            )
+                        candidate_trigger_baseline = F.binary_cross_entropy_with_logits(
+                            torch.zeros_like(candidate_trigger_pred[pet_presence]),
+                            pet_trait_targets[pet_presence],
                         )
                         losses.append(
                             candidate_trigger * config.trait_aux_coefficient * scale
                         )
                         sums["candidate_trait_trigger"] += (
-                            (candidate_trigger).detach() * scale
-                        )
+                            candidate_trigger
+                        ).detach() * scale
                         sums["candidate_trait_trigger_baseline"] += (
-                            (candidate_trigger_baseline).detach() * scale
-                        )
+                            candidate_trigger_baseline
+                        ).detach() * scale
                     triggered = pet_trait_targets.bool() & pet_presence
                     triggered_rows = triggered.any(dim=1)
                     if triggered_rows.any():
                         target_distribution = (
-                            trait_target_mask.float()
-                            * triggered.float().unsqueeze(-1)
+                            trait_target_mask.float() * triggered.float().unsqueeze(-1)
                         ).amax(dim=1)
                         target_distribution = target_distribution / (
-                            target_distribution.sum(dim=-1, keepdim=True).clamp_min(
-                                1.0
-                            )
+                            target_distribution.sum(dim=-1, keepdim=True).clamp_min(1.0)
                         )
-                        candidate_target_pred = output["aux"][
-                            "candidate_trait_target"
-                        ][aux_positions][
-                            torch.arange(len(aux_positions), device=device), selected
-                        ]
+                        candidate_target_pred = output["aux"]["candidate_trait_target"][
+                            aux_positions
+                        ][torch.arange(len(aux_positions), device=device), selected]
                         candidate_target = F.binary_cross_entropy_with_logits(
                             candidate_target_pred[triggered_rows],
                             target_distribution[triggered_rows],
                         )
-                        candidate_target_baseline = (
-                            F.binary_cross_entropy_with_logits(
-                                torch.zeros_like(candidate_target_pred[triggered_rows]),
-                                target_distribution[triggered_rows],
-                            )
+                        candidate_target_baseline = F.binary_cross_entropy_with_logits(
+                            torch.zeros_like(candidate_target_pred[triggered_rows]),
+                            target_distribution[triggered_rows],
                         )
                         losses.append(
                             candidate_target * config.trait_aux_coefficient * scale
                         )
                         sums["candidate_trait_target"] += (
-                            (candidate_target).detach() * scale
-                        )
+                            candidate_target
+                        ).detach() * scale
                         sums["candidate_trait_target_baseline"] += (
-                            (candidate_target_baseline).detach() * scale
-                        )
+                            candidate_target_baseline
+                        ).detach() * scale
                     outcome_target = torch.tensor(
                         [target["outcome_target"] for target in targets],
                         dtype=torch.float32,
@@ -1979,25 +2678,30 @@ def _policy_update(
                     outcome_pred = output["aux"]["outcome_delta"][aux_positions][
                         torch.arange(len(aux_positions), device=device), selected
                     ]
-                    outcome_error = (
-                        (outcome_pred - outcome_target).pow(2)
-                        * outcome_mask.unsqueeze(-1)
+                    active = outcome_std >= 1e-2
+                    std = outcome_std.clamp_min(1e-2)
+                    outcome_weights = (
+                        outcome_mask.unsqueeze(-1).float()
+                        * torch.where(outcome_target != 0, 3.0, 1.0)
+                        * active
                     )
-                    outcome_delta = outcome_error.sum() / (
-                        outcome_mask.unsqueeze(-1).sum().clamp_min(1)
+                    outcome_error = (
+                        ((outcome_pred - outcome_target) / std).clamp(-5.0, 5.0).pow(2)
+                    )
+                    outcome_delta = (outcome_error * outcome_weights).sum() / (
+                        outcome_weights.sum().clamp_min(1)
                     )
                     outcome_baseline = (
-                        outcome_target.pow(2) * outcome_mask.unsqueeze(-1)
-                    ).sum() / (outcome_mask.unsqueeze(-1).sum().clamp_min(1))
+                        (outcome_target / std).clamp(-5.0, 5.0).pow(2) * outcome_weights
+                    ).sum() / outcome_weights.sum().clamp_min(1)
+                    sums["outcome_zero_variance"] = float((~active).sum())
                     losses.append(
                         outcome_delta * config.outcome_aux_coefficient * scale
                     )
-                    sums["outcome_delta"] += (
-                        (outcome_delta).detach() * scale
-                    )
+                    sums["outcome_delta"] += (outcome_delta).detach() * scale
                     sums["outcome_delta_baseline"] += (
-                        (outcome_baseline).detach() * scale
-                    )
+                        outcome_baseline
+                    ).detach() * scale
                     outcome_target_mask = torch.tensor(
                         [target["outcome_target_mask"] for target in targets],
                         dtype=torch.float32,
@@ -2021,16 +2725,12 @@ def _policy_update(
                             torch.zeros_like(target_logits), target_values
                         )
                         losses.append(
-                            outcome_target_loss
-                            * config.outcome_aux_coefficient
-                            * scale
+                            outcome_target_loss * config.outcome_aux_coefficient * scale
                         )
-                        sums["outcome_target"] += (
-                            (outcome_target_loss).detach() * scale
-                        )
+                        sums["outcome_target"] += (outcome_target_loss).detach() * scale
                         sums["outcome_target_baseline"] += (
-                            (outcome_target_baseline).detach() * scale
-                        )
+                            outcome_target_baseline
+                        ).detach() * scale
                     status_target_mask = torch.tensor(
                         [target["status_target_mask"] for target in targets],
                         dtype=torch.float32,
@@ -2054,16 +2754,12 @@ def _policy_update(
                             torch.zeros_like(status_pred), status_target
                         )
                         losses.append(
-                            status_loss
-                            * config.status_target_aux_coefficient
-                            * scale
+                            status_loss * config.status_target_aux_coefficient * scale
                         )
-                        sums["status_target"] += (
-                            (status_loss).detach() * scale
-                        )
+                        sums["status_target"] += (status_loss).detach() * scale
                         sums["status_target_baseline"] += (
-                            (status_baseline).detach() * scale
-                        )
+                            status_baseline
+                        ).detach() * scale
                         for key, columns in (
                             ("status_target_ally", slice(0, 6)),
                             ("status_target_enemy", slice(6, 12)),
@@ -2078,9 +2774,7 @@ def _policy_update(
                                 torch.zeros_like(status_pred[:, columns]), values
                             )
                             sums[key] += (value).detach() * scale
-                            sums[f"{key}_baseline"] += (
-                                (baseline).detach() * scale
-                            )
+                            sums[f"{key}_baseline"] += (baseline).detach() * scale
                     candidate_own = output["aux"]["candidate_pet_delta_own"][
                         aux_positions
                     ]
@@ -2093,13 +2787,10 @@ def _policy_update(
                     candidate_enemy = candidate_enemy[
                         torch.arange(len(aux_positions), device=device), selected
                     ]
-                    candidate_pred = torch.cat(
-                        (candidate_own, candidate_enemy), dim=1
-                    )
-                    candidate_error = (
-                        (candidate_pred - pet_target).pow(2)
-                        * pet_mask.unsqueeze(-1)
-                    )
+                    candidate_pred = torch.cat((candidate_own, candidate_enemy), dim=1)
+                    candidate_error = (candidate_pred - pet_target).pow(
+                        2
+                    ) * pet_mask.unsqueeze(-1)
                     candidate_delta = candidate_error.sum() / (
                         pet_mask.unsqueeze(-1).sum().clamp_min(1)
                     )
@@ -2107,42 +2798,31 @@ def _policy_update(
                         pet_target.pow(2) * pet_mask.unsqueeze(-1)
                     ).sum() / (pet_mask.unsqueeze(-1).sum().clamp_min(1))
                     losses.append(
-                        candidate_delta
-                        * config.candidate_delta_aux_coefficient
-                        * scale
+                        candidate_delta * config.candidate_delta_aux_coefficient * scale
                     )
-                    sums["candidate_pet_delta"] += (
-                        (candidate_delta).detach() * scale
-                    )
+                    sums["candidate_pet_delta"] += (candidate_delta).detach() * scale
                     sums["candidate_pet_delta_baseline"] += (
-                        (candidate_delta_baseline).detach() * scale
-                    )
+                        candidate_delta_baseline
+                    ).detach() * scale
                     trait_pet_mask = pet_mask & pet_trait_targets.bool()
                     if trait_pet_mask.any():
                         trait_pet_pred = output["aux"]["trait_pet_delta"][aux_positions]
-                        trait_pet_error = (
-                            (trait_pet_pred - pet_target).pow(2)
-                            * trait_pet_mask.unsqueeze(-1)
-                        )
+                        trait_pet_error = (trait_pet_pred - pet_target).pow(
+                            2
+                        ) * trait_pet_mask.unsqueeze(-1)
                         trait_pet_delta = trait_pet_error.sum() / (
                             trait_pet_mask.unsqueeze(-1).sum().clamp_min(1)
                         )
                         trait_pet_baseline = (
                             pet_target.pow(2) * trait_pet_mask.unsqueeze(-1)
-                        ).sum() / (
-                            trait_pet_mask.unsqueeze(-1).sum().clamp_min(1)
-                        )
+                        ).sum() / (trait_pet_mask.unsqueeze(-1).sum().clamp_min(1))
                         losses.append(
-                            trait_pet_delta
-                            * config.trait_aux_coefficient
-                            * scale
+                            trait_pet_delta * config.trait_aux_coefficient * scale
                         )
-                        sums["trait_pet_delta"] += (
-                            (trait_pet_delta).detach() * scale
-                        )
+                        sums["trait_pet_delta"] += (trait_pet_delta).detach() * scale
                         sums["trait_pet_delta_baseline"] += (
-                            (trait_pet_baseline).detach() * scale
-                        )
+                            trait_pet_baseline
+                        ).detach() * scale
                 effect_positions = [
                     position
                     for position, entry in enumerate(entries)
@@ -2175,8 +2855,8 @@ def _policy_update(
                     )
                     sums["effect_value"] += (effect_loss).detach() * effect_scale
                     sums["effect_value_baseline"] += (
-                        (effect_baseline).detach() * effect_scale
-                    )
+                        effect_baseline
+                    ).detach() * effect_scale
                 lead_positions = [
                     position
                     for position, entry in enumerate(entries)
@@ -2184,30 +2864,26 @@ def _policy_update(
                 ]
                 if lead_positions:
                     lead_target = torch.tensor(
-                        [entries[position]["lead_advantage"] for position in lead_positions],
+                        [
+                            entries[position]["lead_advantage"]
+                            for position in lead_positions
+                        ],
                         dtype=torch.float32,
                         device=device,
                     )
                     lead_pred = output["aux"]["lead_advantage"][lead_positions]
                     lead_advantage = F.mse_loss(lead_pred, lead_target)
-                    lead_baseline = F.mse_loss(
-                        torch.zeros_like(lead_pred), lead_target
-                    )
+                    lead_baseline = F.mse_loss(torch.zeros_like(lead_pred), lead_target)
                     scale = len(lead_positions) / max(len(episodes), 1)
-                    losses.append(
-                        lead_advantage * config.lead_aux_coefficient * scale
-                    )
-                    sums["lead_advantage"] += (
-                        (lead_advantage).detach() * scale
-                    )
-                    sums["lead_advantage_baseline"] += (
-                        (lead_baseline).detach() * scale
-                    )
+                    losses.append(lead_advantage * config.lead_aux_coefficient * scale)
+                    sums["lead_advantage"] += (lead_advantage).detach() * scale
+                    sums["lead_advantage_baseline"] += (lead_baseline).detach() * scale
             if losses:
                 torch.stack(losses).sum().backward()
-        norm = torch.nn.utils.clip_grad_norm_(
-            model.policy_parameters(), config.max_grad_norm
+        grouped_norm, raw_norm, group_norms = _clip_policy_gradients(
+            model, config.max_grad_norm
         )
+        norm = grouped_norm
         epoch_kl = float(sums["kl"])
         if epoch_kl < config.target_kl:
             optimizer.step()
@@ -2216,7 +2892,10 @@ def _policy_update(
         completed_epochs += 1
         for key in sums:
             metrics[key] = float(sums[key])
-        metrics["grad_norm"] = (norm).detach()
+        metrics["grad_norm"] = float(norm)
+        metrics["grad_norm_raw"] = float(raw_norm)
+        for name, value in group_norms.items():
+            metrics[f"grad_norm_{name}"] = float(value)
         if epoch_kl >= config.target_kl:
             break
     _set_trainable(model, {id(parameter) for parameter in opponent_params})
@@ -2281,20 +2960,22 @@ def _opponent_update(
         for episode in episodes
         for entry in episode
     )
-    optimizer.zero_grad(set_to_none=True)
     loss_sum = 0.0
     seen = 0
     soft_seen = 0
     hard_seen = 0
+    correct = 0
+    top1_seen = 0
+    chunk_norms = []
     for start in range(0, len(episodes), config.update_chunk):
         chunk = episodes[start : start + config.update_chunk]
+        optimizer.zero_grad(set_to_none=True)
         losses = []
+        chunk_seen = 0
         for step, active, batch, output in _batched_episode_steps(model, chunk, device):
             entries = [chunk[index][step] for index in active]
             targets = [entry["opponent_target"] for entry in entries]
-            distributions = [
-                entry.get("opponent_distribution") for entry in entries
-            ]
+            distributions = [entry.get("opponent_distribution") for entry in entries]
             soft_positions = [
                 position
                 for position, distribution in enumerate(distributions)
@@ -2335,23 +3016,46 @@ def _opponent_update(
                     seen += len(valid_soft)
                     soft_seen += len(valid_soft)
                     losses.append(loss / max(label_count, 1))
+                    chunk_seen += len(valid_soft)
+                    soft_predictions = (
+                        output["opponent_logits"][valid_soft]
+                        .masked_fill(
+                            ~batch["opponent_mask"][valid_soft], -torch.inf
+                        )
+                        .argmax(dim=-1)
+                    )
+                    soft_targets = [
+                        targets[position]
+                        if targets[position] is not None
+                        else index
+                        for position, index in zip(
+                            valid_soft,
+                            probabilities.argmax(dim=-1).tolist(),
+                            strict=True,
+                        )
+                    ]
+                    correct += int(
+                        (
+                            soft_predictions
+                            == torch.tensor(soft_targets, device=device)
+                        ).sum()
+                    )
+                    top1_seen += len(valid_soft)
             invalid_soft = set(soft_positions) - set(valid_soft)
             hard_positions = [
                 position
                 for position, target in enumerate(targets)
                 if target is not None
-                and (
-                    distributions[position] is None
-                    or position in invalid_soft
-                )
+                and (distributions[position] is None or position in invalid_soft)
             ]
             if hard_positions:
+                hard_targets = torch.tensor(
+                    [targets[position] for position in hard_positions],
+                    device=device,
+                )
                 loss = opponent_cross_entropy(
                     output["opponent_logits"][hard_positions],
-                    torch.tensor(
-                        [targets[position] for position in hard_positions],
-                        device=device,
-                    ),
+                    hard_targets,
                     batch["opponent_mask"][hard_positions],
                 )
                 if not bool(torch.isfinite(loss).all()):
@@ -2361,17 +3065,35 @@ def _opponent_update(
                 seen += len(hard_positions)
                 hard_seen += len(hard_positions)
                 losses.append(total / max(label_count, 1))
+                chunk_seen += len(hard_positions)
+                hard_predictions = (
+                    output["opponent_logits"][hard_positions]
+                    .masked_fill(
+                        ~batch["opponent_mask"][hard_positions], -torch.inf
+                    )
+                    .argmax(dim=-1)
+                )
+                correct += int((hard_predictions == hard_targets).sum())
+                top1_seen += len(hard_positions)
         if losses:
             torch.stack(losses).sum().backward()
-    norm = torch.nn.utils.clip_grad_norm_(
-        model.opponent_parameters(), config.max_grad_norm
+            if chunk_seen:
+                chunk_norms.append(
+                    torch.nn.utils.clip_grad_norm_(
+                        model.opponent_parameters(), config.max_grad_norm
+                    )
+                )
+                optimizer.step()
+    norm = (
+        torch.stack(chunk_norms).mean()
+        if chunk_norms
+        else torch.zeros((), device=device)
     )
-    if seen:
-        optimizer.step()
     _set_trainable(model, {id(parameter) for parameter in model.policy_parameters()})
     return {
         "opponent_ce": float(loss_sum / max(seen, 1)),
-        "opponent_grad_norm": (norm).detach(),
+        "opponent_grad_norm": norm.detach(),
+        "opponent_top1": correct / max(top1_seen, 1),
         "opponent_samples": float(seen),
         "opponent_soft_samples": float(soft_seen),
         "opponent_hard_samples": float(hard_seen),
@@ -2503,7 +3225,7 @@ def _compare(candidate: Path, reference: Path, output: Path, device: str) -> Non
         [
             sys.executable,
             "-m",
-            "tests.compare_models",
+            "alpha_roco.compare",
             "--candidate",
             str(candidate),
             "--reference",
@@ -2610,6 +3332,7 @@ def _collector_task(task: dict[str, Any]) -> tuple[int, str, dict[str, Any]]:
             opponent_sample=task["opponent_sample"],
             game_index=task["game_index"],
             status_explore=task["status_explore"],
+            derived_dropout=task["derived_dropout"],
         ),
     )
 
@@ -2684,6 +3407,7 @@ def _collect_batch(
                 opponent_sample=opponent_sample,
                 game_index=game_index,
                 status_explore=config.status_explore_rate,
+                derived_dropout=config.derived_dropout,
             ),
         )
 
@@ -2720,6 +3444,7 @@ def _collect_batch(
                         "timeout": config.terminal_timeout,
                         "exploration": spec,
                         "status_explore": config.status_explore_rate,
+                        "derived_dropout": config.derived_dropout,
                     }
                     for (
                         game_index,
@@ -2799,6 +3524,8 @@ def run(
         raise ValueError("pool-weight必须非负")
     if not 0 <= config.promotion_threshold <= 1:
         raise ValueError("promotion-threshold必须在[0,1]内")
+    if not 0 <= config.derived_dropout <= 1:
+        raise ValueError("derived-dropout必须在[0,1]内")
     random.seed(config.seed)
     torch.manual_seed(config.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -2808,7 +3535,9 @@ def run(
         torch.cuda.manual_seed_all(config.seed)
     device = torch.device(config.device)
     encoder = ObservationEncoder()
-    teacher_model = load_model(teacher, encoder, device) if teacher is not None else None
+    teacher_model = (
+        load_model(teacher, encoder, device) if teacher is not None else None
+    )
     if teacher_model is not None:
         teacher_model.requires_grad_(False)
     checkpoint = (
@@ -2939,10 +3668,19 @@ def run(
         status_weight=config.status_exploration_weight,
         status_weight_late=config.status_exploration_weight_late,
     )
+    effect_reward_base = config.reward.effect_event_reward
+    skill_bonus_base = config.rare_skill_bonus
+    skill_bonus_late_base = config.rare_skill_bonus_late
+    trait_bonus_base = config.reward.trait_novelty_bonus
+    total_batches = first_batch + config.batches
     for batch_offset, batch_index in enumerate(
         range(first_batch, first_batch + config.batches)
     ):
         batch_number = batch_index + 1
+        anneal = max(0.0, 1.0 - batch_index / max(total_batches - 1, 1))
+        exploration.skill_bonus_aggressive = skill_bonus_base * anneal
+        exploration.skill_bonus_late = skill_bonus_late_base * anneal
+        exploration.trait_bonus = trait_bonus_base * anneal
         exploration.set_phase(
             batch_number <= config.exploration_aggressive_batches,
             config.reward.rare_skill_cap,
@@ -2983,7 +3721,13 @@ def run(
             pool_stats,
             games_seen,
             device,
-            config,
+            dataclasses.replace(
+                config,
+                reward=dataclasses.replace(
+                    config.reward,
+                    effect_event_reward=effect_reward_base * anneal,
+                ),
+            ),
             output,
             (
                 exploration
@@ -3159,10 +3903,29 @@ def run(
             "kl": policy_metrics["kl"],
             "value_loss": policy_metrics["value"],
             "win_value_loss": policy_metrics["win_value"],
-            "win_value_accuracy": policy_metrics["win_value_accuracy"],
             "win_value_brier": policy_metrics["win_value_brier"],
             "candidate_q_loss": policy_metrics["candidate_q"],
-            "candidate_q_accuracy": policy_metrics["candidate_q_accuracy"],
+            "candidate_q_rank": policy_metrics["candidate_q_rank"],
+            "candidate_q_spread": policy_metrics["candidate_q_spread"],
+            "lead_q_loss": policy_metrics["lead_q"],
+            "strategy_value_loss": policy_metrics["strategy_value"],
+            "strategy_value_rank": policy_metrics["strategy_value_rank"],
+            "strategy_entropy": policy_metrics["strategy_entropy"],
+            "strategy_max_prob": policy_metrics["strategy_max_prob"],
+            "ambush_damage_hits": policy_metrics["ambush_damage_hits"],
+            "trait_activations": policy_metrics["trait_activations"],
+            "strategy0_traits": policy_metrics["strategy0_traits"],
+            "strategy1_hits": policy_metrics["strategy1_hits"],
+            "lead_q_rank": policy_metrics["lead_q_rank"],
+            "lead_entropy": policy_metrics["lead_entropy"],
+            "grad_norm": policy_metrics["grad_norm"],
+            "grad_norm_raw": policy_metrics["grad_norm_raw"],
+            "grad_norm_groups": {
+                name: policy_metrics[f"grad_norm_{name}"] for name, _ in GRADIENT_GROUPS
+            },
+            "outcome_zero_variance": policy_metrics["outcome_zero_variance"],
+            "opponent_ce": opponent_metrics["opponent_ce"],
+            "opponent_top1": opponent_metrics["opponent_top1"],
         }
         with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -3176,10 +3939,22 @@ def run(
             f"kl={record['kl']:.4f} "
             f"value_loss={record['value_loss']:.4f} "
             f"win_value_loss={record['win_value_loss']:.4f} "
-            f"win_value_accuracy={record['win_value_accuracy']:.4f} "
+            f"grad_norm={record['grad_norm']:.4f} "
             f"win_value_brier={record['win_value_brier']:.4f} "
             f"candidate_q_loss={record['candidate_q_loss']:.4f} "
-            f"candidate_q_accuracy={record['candidate_q_accuracy']:.4f}",
+            f"candidate_q_rank={record['candidate_q_rank']:.4f} "
+            f"candidate_q_spread={record['candidate_q_spread']:.4f} "
+            f"lead_q_loss={record['lead_q_loss']:.4f} "
+            f"lead_q_rank={record['lead_q_rank']:.4f} "
+            f"lead_entropy={record['lead_entropy']:.4f} "
+            f"strategy_value_loss={record['strategy_value_loss']:.4f} "
+            f"strategy_value_rank={record['strategy_value_rank']:.4f} "
+            f"strategy_entropy={record['strategy_entropy']:.4f} "
+            f"strategy_max_prob={record['strategy_max_prob']:.4f} "
+            f"ambush_damage_hits={record['ambush_damage_hits']:.4f} "
+            f"trait_activations={record['trait_activations']:.4f} "
+            f"strategy0_traits={record['strategy0_traits']:.4f} "
+            f"strategy1_hits={record['strategy1_hits']:.4f}",
             flush=True,
         )
     return saved_paths
@@ -3198,7 +3973,9 @@ def _parse_args() -> (
     parser.add_argument("--ppo-epochs", type=int, default=TrainConfig.ppo_epochs)
     parser.add_argument("--device", choices=("cpu", "cuda"), default=None)
     parser.add_argument("--seed", type=int, default=TrainConfig.seed)
-    parser.add_argument("--learning-rate", type=float, default=TrainConfig.learning_rate)
+    parser.add_argument(
+        "--learning-rate", type=float, default=TrainConfig.learning_rate
+    )
     parser.add_argument(
         "--entropy-coefficient", type=float, default=TrainConfig.entropy_coefficient
     )
@@ -3256,6 +4033,9 @@ def _parse_args() -> (
     parser.add_argument("--champion", type=Path)
     parser.add_argument("--status-explore-rate", type=float, default=0.0)
     parser.add_argument(
+        "--derived-dropout", type=float, default=TrainConfig.derived_dropout
+    )
+    parser.add_argument(
         "--teacher-coefficient",
         type=float,
         default=TrainConfig.teacher_coefficient,
@@ -3290,6 +4070,7 @@ def _parse_args() -> (
             rare_skill_bonus=args.rare_skill_bonus,
             rare_skill_batches=args.rare_skill_batches,
             status_explore_rate=args.status_explore_rate,
+            derived_dropout=args.derived_dropout,
         ),
         args.resume,
         args.warm_start,

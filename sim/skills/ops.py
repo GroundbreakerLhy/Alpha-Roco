@@ -315,7 +315,13 @@ class AddMark(Effect):
     def apply(self, ctx: SkillContext) -> None:
         amount = _value(self.stacks, ctx)
         side = resolve_side(ctx, self.target)
-        marks.add_mark(ctx.state, side, self.mark_id, amount)
+        marks.add_mark(
+            ctx.state,
+            side,
+            self.mark_id,
+            amount,
+            source=marks.source_of(ctx.state, ctx.actor),
+        )
 
 
 @dataclass(kw_only=True)
@@ -347,7 +353,13 @@ class DispelMarks(Effect):
                 mark_id = current["id"]
                 marks.consume_mark_stacks(ctx.state, side, mark_id, taken)
                 if self.steal:
-                    marks.add_mark(ctx.state, ctx.actor.side, mark_id, taken)
+                    marks.add_mark(
+                        ctx.state,
+                        ctx.actor.side,
+                        mark_id,
+                        taken,
+                        source=marks.source_of(ctx.state, ctx.actor),
+                    )
         if self.record_as is not None:
             ctx.extra[self.record_as] = total
 
@@ -435,7 +447,13 @@ class ConvertBuffToMark(Effect):
             if layers <= 0:
                 continue
             buffs.remove_buff(pet, self.buff_type)
-            marks.add_mark(ctx.state, side, self.mark_id, layers)
+            marks.add_mark(
+                ctx.state,
+                side,
+                self.mark_id,
+                layers,
+                source=marks.source_of(ctx.state, ctx.actor),
+            )
 
 
 @dataclass(kw_only=True)

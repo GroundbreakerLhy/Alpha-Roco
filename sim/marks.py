@@ -32,7 +32,18 @@ def mark_side(mark_id: int) -> str:
     return POSITIVE
 
 
-def add_mark(state, side: str, mark_id: int, amount: int = 1) -> None:
+def source_of(state, pet, trait_id: int | None = None) -> dict:
+    """印记来源：施加者阵营、队伍下标与施加特性（技能施加为 None）。"""
+    return {
+        "side": pet.side,
+        "index": next(
+            index for index, item in enumerate(state.teams[pet.side]) if item is pet
+        ),
+        "trait": trait_id,
+    }
+
+
+def add_mark(state, side: str, mark_id: int, amount: int = 1, source=None) -> None:
     if amount <= 0:
         return
     side_name = mark_side(mark_id)
@@ -42,7 +53,11 @@ def add_mark(state, side: str, mark_id: int, amount: int = 1) -> None:
         current["stacks"] = min(99, current["stacks"] + amount)
         gained = current["stacks"] - before
     else:
-        state.marks[side][side_name] = {"id": mark_id, "stacks": min(99, amount)}
+        state.marks[side][side_name] = {
+            "id": mark_id,
+            "stacks": min(99, amount),
+            "source": source,
+        }
         gained = min(99, amount)
     events.emit(
         state,

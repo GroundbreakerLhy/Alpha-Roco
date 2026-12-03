@@ -12,14 +12,16 @@ import torch
 from .config import EvaluationConfig, ModelConfig, SearchConfig
 from .features import (
     DESCRIPTOR_VOCAB_KEYS,
+    EFFECT_TAG_DIM,
     EVENT_FEATURES,
+    FIELD_DIM,
     PET_STATE_ATTRIBUTE_KEYS,
     ObservationEncoder,
     action_key,
     collate_inputs,
     selectable_candidates,
 )
-from .network import EFFECT_FEATURE_DIM, AlphaRoco, HistoryState
+from .network import EFFECT_FEATURE_DIM, AlphaRoco, HistoryState, collate_histories
 from .terminal import BattleSession
 
 TEAMS = tuple(f"team{index}" for index in range(24))
@@ -55,7 +57,6 @@ LEGACY_VOCAB_KEYS = tuple(
 EFFECT_PARAM_PREFIXES = (
     "effect_trait_projection.",
     "effect_projection.",
-    "effect_base_score.",
     "effect_interaction_score.",
 )
 FREQUENCY_PARAM_PREFIX = "opponent.frequency_projection."
@@ -79,9 +80,10 @@ NEW_PARAM_PREFIXES = (
     "aux_trait_source.",
     "self_history.",
     "opponent.public_history.",
+    "field_encoder.",
+    "opponent.field_encoder.",
+    "effect_tag_projection.",
     "position_embedding.",
-    "history_key_norm.",
-    "history_value_norm.",
     "bloodline_embedding.",
     "bloodline_projection.",
     "resonance_encoder.",
@@ -104,9 +106,7 @@ NEW_PARAM_PREFIXES = (
     "candidate_trait_target_action.",
     "candidate_trait_target_pet.",
     "candidate_trait_target_context.",
-    "candidate_trait_score.",
     "aux_effect_value.",
-    "effect_value_score.",
     "applied_effect_kind_action.",
     "applied_effect_kind_context.",
     "applied_effect_kind_pet.",
@@ -117,8 +117,19 @@ NEW_PARAM_PREFIXES = (
     "applied_effect_target_pet.",
     "candidate_pet_delta_own.",
     "candidate_pet_delta_enemy.",
-    "candidate_pet_delta_score.",
+    "opponent.belief_projection.",
+    "lead_q.",
+    "buff_dense_projection.",
+    "skill_applied_projection.",
+    "context.",
+    "opponent.decision.",
+    "strategy_head.",
+    "strategy_embedding.",
+    "strategy_value_head.",
     "candidate_team_attention.",
+    "base_score.",
+    "outcome_feature_projection.",
+    "candidate_event_attention.",
     "candidate_team_projection.",
     "candidate_target_projection.",
     "aux_candidate_target_logits.",
@@ -151,6 +162,22 @@ NEW_PARAM_PREFIXES = (
     "outcome_head.",
 )
 OBSOLETE_PARAM_PREFIXES = (
+    "self_history.",
+    "public_history.",
+    "candidate_own_history_attention.",
+    "candidate_public_history_attention.",
+    "history_key_norm.",
+    "history_value_norm.",
+    "turn_event_encoder.",
+    "turn_record_attention.",
+    "turn_record_query",
+    "turn_position.",
+    "history_token_norm.",
+    "history_type_embedding.",
+    "candidate_pet_delta_score.",
+    "candidate_trait_score.",
+    "effect_base_score.",
+    "effect_value_score.",
     "aux_state_delta.",
     "aux_trait_delta.",
     "history_norm.",
@@ -170,6 +197,7 @@ OBSOLETE_PARAM_PREFIXES = (
     "opponent.public_event_action.",
     "opponent.public_event_encoder.",
     "opponent.habit_projection.",
+    "turn_record_projection.",
 )
 HISTORY_PARAM_PREFIXES = (
     "self_history.",
@@ -260,16 +288,40 @@ def _new_parameter_shapes(
         "effect_trait_projection.bias": (width,),
         "effect_projection.weight": (EFFECT_FEATURE_DIM, effect_dim),
         "effect_projection.bias": (EFFECT_FEATURE_DIM,),
-        "effect_base_score.weight": (1, EFFECT_FEATURE_DIM),
-        "effect_base_score.bias": (1,),
+        "field_encoder.0.weight": (width, FIELD_DIM),
+        "opponent.field_encoder.0.weight": (width, FIELD_DIM),
+        "effect_tag_projection.weight": (width, EFFECT_TAG_DIM),
+        "effect_tag_projection.bias": (width,),
+        "strategy_head.0.weight": (128, width),
+        "strategy_head.0.bias": (128,),
+        "strategy_head.2.weight": (2, 128),
+        "strategy_head.2.bias": (2,),
+        "strategy_embedding.weight": (2, width),
+        "strategy_value_head.0.weight": (128, width * 2),
+        "strategy_value_head.0.bias": (128,),
+        "strategy_value_head.2.weight": (1, 128),
+        "strategy_value_head.2.bias": (1,),
+        "lead_q.0.weight": (128, width * 3 + 1),
+        "lead_q.0.bias": (128,),
+        "lead_q.2.weight": (1, 128),
+        "lead_q.2.bias": (1,),
+        "opponent.belief_projection.weight": (width, category_dim * 3),
+        "opponent.belief_projection.bias": (width,),
+        "outcome_feature_projection.weight": (64, len(PET_STATE_ATTRIBUTE_KEYS) * 12),
+        "outcome_feature_projection.bias": (64,),
+        "base_score.0.weight": (
+            128,
+            width * 3 + 75 + 45 + EFFECT_FEATURE_DIM + 12 + 1 + 64,
+        ),
+        "base_score.0.bias": (128,),
+        "base_score.2.weight": (1, 128),
+        "base_score.2.bias": (1,),
         "effect_interaction_score.weight": (1, EFFECT_FEATURE_DIM + width),
         "effect_interaction_score.bias": (1,),
         "aux_effect_value.0.weight": (128, width * 2),
         "aux_effect_value.0.bias": (128,),
         "aux_effect_value.2.weight": (1, 128),
         "aux_effect_value.2.bias": (1,),
-        "effect_value_score.weight": (1, 1),
-        "effect_value_score.bias": (1,),
         "candidate_trait_trigger_action.weight": (128, width),
         "candidate_trait_trigger_action.bias": (128,),
         "candidate_trait_trigger_pet.weight": (128, width),
@@ -282,8 +334,6 @@ def _new_parameter_shapes(
         "candidate_trait_target_pet.bias": (128,),
         "candidate_trait_target_context.weight": (128, width),
         "candidate_trait_target_context.bias": (128,),
-        "candidate_trait_score.weight": (1, 12),
-        "candidate_trait_score.bias": (1,),
         "applied_effect_kind_action.weight": (128, width),
         "applied_effect_kind_action.bias": (128,),
         "applied_effect_kind_context.weight": (128, width),
@@ -355,6 +405,17 @@ def _new_parameter_shapes(
             "opponent.public_event_chunk_attention", width, ffn_multiplier
         )
     )
+    for name in (
+        "candidate_event_attention",
+    ):
+        shapes.update(
+            {
+                f"{name}.in_proj_weight": (width * 3, width),
+                f"{name}.in_proj_bias": (width * 3,),
+                f"{name}.out_proj.weight": (width, width),
+                f"{name}.out_proj.bias": (width,),
+            }
+        )
     return shapes
 
 
@@ -386,7 +447,7 @@ def _legacy_checkpoint(checkpoint: dict, encoder: ObservationEncoder) -> bool:
             {
                 "effect_encoder.0.weight": (
                     width,
-                    category_dim * 2 + identity_dim + 6,
+                    category_dim * 2 + identity_dim + 7,
                 ),
                 "effect_encoder.0.bias": (width,),
                 "team_context_projection.weight": (width, width),
@@ -493,6 +554,19 @@ def _load_model_state(model: AlphaRoco, state: dict, legacy: bool) -> None:
     )
     if len(allowed) != len(missing) or len(obsolete) != len(unexpected):
         raise ValueError(f"checkpoint新增参数不匹配：{missing!r} {unexpected!r}")
+    source = state.get("base_score.0.weight")
+    target = model.base_score[0].weight
+    if source is not None and source.shape != target.shape:
+        prefix = model.config.hidden_dim * 2
+        candidate_width = 75 + 45
+        source = source.to(target.dtype)
+        with torch.no_grad():
+            copied = min(source.shape[1], prefix)
+            target.data[:, :copied] = source[:, :copied]
+            target.data[:, copied:] = 0.0
+            # 候选 buff／施加效果向量插在候选编码之后，迁移时把旧特征尾部右移。
+            if source.shape[1] == target.shape[1] - candidate_width:
+                target.data[:, prefix + candidate_width :] = source[:, prefix:]
 
 
 def wilson_interval(wins: int, games: int) -> tuple[float, float]:
@@ -589,6 +663,64 @@ def record_opponent_actions(histories, models, encoder, requests, actions):
         )
 
 
+def encode_request(encoder, request):
+    return encoder.encode(request)
+
+
+def collate_batch(model, items, histories, device):
+    return collate_inputs(items, device), (
+        None
+        if all(history is None for history in histories)
+        else collate_histories(
+            histories,
+            device,
+            model.config.hidden_dim,
+            [item["opponent_candidates"] for item in items],
+        )
+    )
+
+
+def forward(
+    model,
+    batch,
+    history=None,
+    search=False,
+    search_top_k=SEARCH.top_k,
+    search_risk=SEARCH.risk,
+):
+    with torch.no_grad():
+        output = model(batch, history=history)
+        logits = (
+            _search_logits(output, batch, search_top_k, search_risk)
+            if search
+            else output["logits"]
+        )
+    return output, logits
+
+
+def valid_logits(logits, batch):
+    return logits.masked_fill(~batch["action_mask"], torch.finfo(logits.dtype).min)
+
+
+def select_index(logits, sample, generator=None):
+    if sample:
+        probabilities = torch.softmax(logits, dim=-1)
+        return int(
+            torch.multinomial(probabilities, 1, generator=generator).item()
+        ), probabilities.tolist()
+    index = int(logits.argmax().item())
+    return index, [
+        1.0 if position == index else 0.0 for position in range(logits.shape[-1])
+    ]
+
+
+def apply_choice(model, candidates, output, index, history, phase, batch_index=0):
+    if history is not None:
+        with torch.no_grad():
+            history.observe(model, output, index, phase, batch_index)
+    return candidates[index], history
+
+
 def choose(
     model,
     encoder,
@@ -603,44 +735,23 @@ def choose(
     return_distribution=False,
 ):
     candidates = selectable_candidates(request)
-    item = encoder.encode(request)
-    batch = collate_inputs([item], device)
-    with torch.no_grad():
-        output = model(
-            batch,
-            history=(
-                None
-                if history is None
-                else history.batch(
-                    device,
-                    model.config.hidden_dim,
-                    item["opponent_candidates"],
-                )
-            ),
-        )
-        logits = output["logits"]
-        if search and request["phase"] == "action":
-            logits = _search_logits(output, batch, search_top_k, search_risk)
-        logits = logits[0].masked_fill(
-            ~batch["action_mask"][0], torch.finfo(output["logits"].dtype).min
-        )
-        if sample:
-            probabilities = torch.softmax(logits, dim=-1)
-            index = int(
-                torch.multinomial(
-                    probabilities, 1, generator=generator
-                ).item()
-            )
-            distribution = probabilities.tolist()
-        else:
-            index = int(logits.argmax().item())
-            distribution = [
-                1.0 if position == index else 0.0
-                for position in range(len(candidates))
-            ]
-        if history is not None:
-            history.observe(model, output, index, request["phase"])
-    action = candidates[index]
+    batch, history_batch = collate_batch(
+        model, [encode_request(encoder, request)], [history], device
+    )
+    output, logits = forward(
+        model,
+        batch,
+        history_batch,
+        search and request["phase"] == "action",
+        search_top_k,
+        search_risk,
+    )
+    index, distribution = select_index(
+        valid_logits(logits, batch)[0], sample, generator
+    )
+    action, history = apply_choice(
+        model, candidates, output, index, history, request["phase"]
+    )
     if return_distribution:
         return action, history, distribution, [
             action_key(candidate) for candidate in candidates
@@ -661,6 +772,7 @@ def _play_game(
     search_top_k,
     search_risk,
     team_pairs=None,
+    log_dir=None,
 ):
     models = {"A": candidate, "B": reference}
     histories = {"A": HistoryState(), "B": HistoryState()}
@@ -675,6 +787,9 @@ def _play_game(
         team_b=team_b,
         seed=rng.randrange(2**32),
         timeout=timeout,
+        log_dir=log_dir,
+        log_jsonl=log_dir / "battle.jsonl" if log_dir is not None else None,
+        game_index=game_index if log_dir is not None else None,
     ) as session:
         while session.winner is None:
             requests = session.requests()

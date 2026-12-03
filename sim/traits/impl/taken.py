@@ -107,7 +107,13 @@ class ThornTouch(TraitHandler):
         attacker = ctx.target
         if attacker is None or attacker.side == ctx.actor.side:
             return
-        M.add_mark(ctx.state, attacker.side, 1, 1)
+        M.add_mark(
+            ctx.state,
+            attacker.side,
+            1,
+            1,
+            source=M.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+        )
 
 
 class TurtleTowerTheory(TraitHandler):
@@ -125,7 +131,13 @@ class TurtleTowerTheory(TraitHandler):
         attacker = ctx.target
         if attacker is None or attacker.side == ctx.actor.side:
             return
-        M.add_mark(ctx.state, attacker.side, 7, 3)
+        M.add_mark(
+            ctx.state,
+            attacker.side,
+            7,
+            3,
+            source=M.source_of(ctx.state, ctx.actor, ctx.actor.trait_id),
+        )
 
 
 class SpreadWings(TraitHandler):

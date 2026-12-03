@@ -3,7 +3,7 @@ from typing import Any
 
 import torch
 
-MODEL_SCHEMA_VERSION = 10
+MODEL_SCHEMA_VERSION = 22
 FEATURE_SCHEMA_VERSION = 3
 STATE_SCHEMA_VERSION = 2
 
@@ -15,7 +15,11 @@ class ModelConfig:
     num_layers: int = 3  # Attention 层数
     ffn_multiplier: int = 4  # FFN 隐藏维度倍数
     history_heads: int = 8  # 历史 Attention 头数
-    history_layers: int = 2  # 历史 Attention 层数
+    history_layers: int = 2
+    lead_q_scale: float = 1.0
+    candidate_base_scale: float = 1.0
+    candidate_q_scale: float = 1.0
+    candidate_interaction_scale: float = 1.0  # 历史 Attention 层数
     position_embedding_limit: int = 1024  # 位置编码表大小
     gru_layers: int = 2  # checkpoint 配置兼容
     identity_embedding_dim: int = 32  # 身份嵌入维度
@@ -143,6 +147,9 @@ class TrainConfig:
     value_coefficient: float = 0.5  # 价值损失系数
     win_value_coefficient: float = 0.3  # 胜负价值损失系数
     candidate_q_coefficient: float = 0.3  # 候选级结果损失系数
+    lead_q_coefficient: float = 0.3  # 首发一步值损失系数
+    strategy_value_coefficient: float = 0.3  # 策略价值损失系数
+    strategy_entropy_coefficient: float = 0.1  # 策略熵奖励系数
     plan_coefficient: float = 0.1  # 内部计划自监督损失系数
     entropy_coefficient: float = 0.04  # 熵奖励系数
     gamma: float = 1.0  # 折扣因子
@@ -159,6 +166,7 @@ class TrainConfig:
     eval_workers: int = 16  # 评测并行数
     sample_workers: int = 16  # 采样并行数
     update_chunk: int = 2  # 更新分块局数
+    derived_dropout: float = 0.0  # 采集时置零候选威力与派生量的概率
     terminal_timeout: float = 20.0  # 单局超时秒数
     opponent_current_prob: float = 0.5  # 对手为当前 best 的概率
     opponent_sample_rate: float = 0.25  # 训练中每局对手按策略采样的概率

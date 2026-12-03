@@ -2773,6 +2773,7 @@ def pet_to_dict(
                 "type": buff.buff_type,
                 "value": buff.value,
                 "duration": buff.duration,
+                "expire_turn": buff.expire_turn,
                 "source_side": buff.source_side,
                 "source_pet": buff.source_pet,
                 "source_kind": buff.source_kind,

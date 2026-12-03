@@ -13,11 +13,14 @@ from .enums import LORD_BLOODLINE
 from .traits import rebind
 
 
+_SPIRITS_BY_ID = None
+
+
 def get_spirit_by_id(spirit_id: int):
-    for spirit in load_spirits():
-        if spirit["id"] == spirit_id:
-            return spirit
-    return None
+    global _SPIRITS_BY_ID
+    if _SPIRITS_BY_ID is None:
+        _SPIRITS_BY_ID = {spirit["id"]: spirit for spirit in load_spirits()}
+    return _SPIRITS_BY_ID.get(spirit_id)
 
 
 def get_previous_stage(spirit):

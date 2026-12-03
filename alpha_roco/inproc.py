@@ -101,6 +101,7 @@ class InProcessSession:
         self._actions = {}
         self._log_file = None
         self._closed = False
+        self.state = None
 
     def __enter__(self):
         if self.requested_log_dir is not None:
@@ -133,14 +134,6 @@ class InProcessSession:
         if side not in outstanding or side in self._actions:
             raise RuntimeError(f"side {side} has no outstanding decision")
         self._actions[side] = action
-        self._write_log(
-            {
-                "type": "submit",
-                "side": side,
-                "phase": self._requests[0]["phase"],
-                "action": action,
-            }
-        )
         if len(self._actions) < len(outstanding):
             return
         actions = self._actions
@@ -198,6 +191,7 @@ class InProcessSession:
         )
         state.resonance_magic["A"] = config_a.get("resonance")
         state.resonance_magic["B"] = config_b.get("resonance")
+        self.state = state
         teams = {"A": config_a["team"], "B": config_b["team"]}
         while state.winner is None:
             for side in ("A", "B"):
@@ -226,6 +220,7 @@ class InProcessSession:
             for side in ("A", "B"):
                 self._builder.record(side, raw[side])
             state = step(state, _action(raw["A"]), _action(raw["B"]))
+            self.state = state
             while state.paused_turn is not None and state.winner is None:
                 side = state.paused_turn["leave_side"]
                 submitted = yield [self._request(state, side, "replacement", teams[side])]
@@ -234,6 +229,7 @@ class InProcessSession:
                 state = resume_after_leave(
                     state, side, state.teams[side][raw["pet_index"]]
                 )
+                self.state = state
             switched = False
             for side in ("A", "B"):
                 if not state.pending_switch[side]:

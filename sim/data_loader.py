@@ -18,8 +18,14 @@ def load_json(name: str):
         return json.load(f)
 
 
+_SPIRITS = None
+
+
 def load_spirits():
-    return load_json("spirits.json")["spirits"]
+    global _SPIRITS
+    if _SPIRITS is None:
+        _SPIRITS = load_json("spirits.json")["spirits"]
+    return _SPIRITS
 
 
 def load_skills():
@@ -36,8 +42,14 @@ def skill_group_ids(group_id: str) -> list:
     return list(load_skill_groups()[group_id]["skill_ids"])
 
 
+_TYPECHART = None
+
+
 def load_typechart():
-    return load_json("typechart.json")
+    global _TYPECHART
+    if _TYPECHART is None:
+        _TYPECHART = load_json("typechart.json")
+    return _TYPECHART
 
 
 def load_natures():

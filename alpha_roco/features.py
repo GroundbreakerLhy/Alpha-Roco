@@ -26,9 +26,43 @@ from sim.events import (
     EVENT_PHASES,
 )
 from sim.skills import impl as _skills_impl
+from sim.skills.ops import (
+    AddMark,
+    ApplyBuff,
+    ConvertBuffToMark,
+    ConvertBuffs,
+    RandomStatBuffs,
+)
+from sim.skills.registry import all_handlers
 from sim.typechart import type_multiplier
 
 from .status import duration_code
+
+
+def _remaining_code(expire_turn, turn) -> float:
+    return 1.0 if expire_turn is None else min(max(expire_turn - turn, 0), 8) / 8
+
+
+def _buff_dense(buffs, turn, types):
+    index = {buff_type: position for position, buff_type in enumerate(types)}
+    totals = [0.0] * len(types)
+    remaining = [None] * len(types)
+    counts = [0] * len(types)
+    for effect in buffs:
+        position = index.get(effect.get("type"))
+        if position is None:
+            continue
+        totals[position] += effect.get("value", 0.0)
+        counts[position] += 1
+        code = _remaining_code(effect.get("expire_turn"), turn)
+        if remaining[position] is None or code < remaining[position]:
+            remaining[position] = code
+    return (
+        [min(max(total, -1000), 1000) / 100 for total in totals]
+        + [0.0 if code is None else code for code in remaining]
+        + [min(count, 10) / 10 for count in counts]
+    )
+
 
 SPECIAL = ("<PAD>", "<UNK>", "<NONE>")
 EVENT_FEATURE_KEYS = (
@@ -55,6 +89,64 @@ EVENT_FEATURE_KEYS = (
     "attribute_present",
 )
 EVENT_FEATURES = len(EVENT_FEATURE_KEYS)
+FIELD_NUMERIC_DIM = 5
+FIELD_DIM = 8
+EFFECT_TIMING_KEYS = (
+    "ON_ENTER",
+    "ON_LEAVE",
+    "ON_FAINT",
+    "ON_KILL",
+    "ON_TURN_START",
+    "ON_TURN_END",
+    "ON_USE_SKILL",
+    "ON_HIT",
+    "ON_TAKE_HIT",
+    "ON_ENEMY_SWITCH",
+    "PASSIVE",
+    "ON_HP_CHANGE",
+)
+EFFECT_PRIMITIVE_KEYS = (
+    "CANNOT_SWITCH",
+    "DEVOLVE",
+    "DIRECT_DAMAGE",
+    "DOT",
+    "ENERGY_COST_MOD",
+    "ENERGY_GAIN",
+    "ENERGY_LOSS",
+    "EXECUTE",
+    "EXTRA_BUFF_LAYER",
+    "EXTRA_HIT_DAMAGE",
+    "EXTRA_USE",
+    "FIXED_HP_LOSS",
+    "GRANT_BUFF",
+    "GRANT_BURST",
+    "HEAL",
+    "HIT_COUNT_MOD",
+    "LIFESTEAL",
+    "POWER_MOD",
+    "PRIORITY_MOD",
+    "RANDOM_DEBUFF",
+    "SKIP_ACTION",
+    "STACK_DECAY",
+    "STAT_MOD",
+)
+EFFECT_PARAM_KEYS = (
+    "pct_per_stack",
+    "flat_per_stack",
+    "value_per_stack",
+    "layers_per_stack",
+    "per_turn",
+    "once",
+    "first_only",
+    "consume_all",
+    "after_leave",
+    "decay_half",
+    "permanent",
+    "threshold",
+    "debuff",
+)
+EFFECT_TAG_DIM = len(EFFECT_TIMING_KEYS) + len(EFFECT_PRIMITIVE_KEYS) + len(EFFECT_PARAM_KEYS)
+ZERO_EFFECT_TAG = (0.0,) * EFFECT_TAG_DIM
 SKILL_ATTRIBUTE_KEYS = (
     "category",
     "element",
@@ -323,7 +415,7 @@ def _pet_state_values(raw):
         _number(fields.get("prev_skill_element"), 18),
         _category_number(fields.get("prev_skill_category")),
         min(len(buffs), 20) / 20,
-        sum(_number(buff.get("duration"), 10) for buff in buffs),
+        sum(duration_code(buff.get("duration")) for buff in buffs),
         *trait_values,
         min(len(other_traits), 10) / 10,
         math.tanh(sum(other_traits) / 10.0),
@@ -418,6 +510,53 @@ def _load(name):
     return json.loads((DATA_DIR / name).read_text(encoding="utf-8"))
 
 
+def _effect_tag_vector(tag) -> tuple:
+    timings = set(tag.get("timing", ()))
+    effects = tag.get("effects", ())
+    primitives = {effect["type"] for effect in effects}
+    params = {
+        key for effect in effects for key in effect.get("params", ())
+    }
+    return (
+        *(float(key in timings) for key in EFFECT_TIMING_KEYS),
+        *(float(key in primitives) for key in EFFECT_PRIMITIVE_KEYS),
+        *(float(key in params) for key in EFFECT_PARAM_KEYS),
+    )
+
+
+SKILL_EFFECT_STAGES = (
+    "entry_effects",
+    "slot_change_effects",
+    "use_start_effects",
+    "hit_effects",
+    "counter_effects",
+    "defense_effects",
+    "status_effects",
+    "after_use_effects",
+    "round_end_effects",
+)
+
+
+def _collect_applied_effects(effect, result) -> None:
+    if isinstance(effect, (list, tuple)):
+        for child in effect:
+            _collect_applied_effects(child, result)
+        return
+    if isinstance(effect, ApplyBuff):
+        result.add(("buff", effect.buff_type))
+    elif isinstance(effect, AddMark):
+        result.add(("mark", effect.mark_id))
+    elif isinstance(effect, ConvertBuffToMark):
+        result.add(("mark", effect.mark_id))
+    elif isinstance(effect, ConvertBuffs):
+        result.add(("buff", effect.to_buff_type))
+    elif isinstance(effect, RandomStatBuffs):
+        for stat in effect.stats:
+            result.add(("buff", stat))
+    for child in getattr(effect, "effects", ()) or ():
+        _collect_applied_effects(child, result)
+
+
 class _LazyPriors(dict):
     def __init__(self, species, compute):
         super().__init__()
@@ -467,6 +606,31 @@ class ObservationEncoder:
                 targets.update(_effect_targets(effect))
             self.skill_targets[handler.skill_id] = targets
         self.typechart = _load("typechart.json")
+        self.effect_tag_vectors = {
+            group: {
+                key: _effect_tag_vector(tag) for key, tag in items.items()
+            }
+            for group, items in _load("effect_tags.json").items()
+        }
+        self.skill_applied_effects = {}
+        self.skill_effect_tag_vectors = {}
+        for handler in all_handlers():
+            applied = set()
+            for stage in SKILL_EFFECT_STAGES:
+                _collect_applied_effects(getattr(handler, stage, ()), applied)
+            if not applied:
+                continue
+            self.skill_applied_effects[handler.skill_id] = applied
+            vectors = [
+                self.effect_tag_vectors[kind].get(str(value))
+                for kind, value in applied
+            ]
+            vectors = [vector for vector in vectors if vector is not None]
+            if vectors:
+                self.skill_effect_tag_vectors[handler.skill_id] = tuple(
+                    sum(vector[index] for vector in vectors)
+                    for index in range(EFFECT_TAG_DIM)
+                )
         self.spirit_vocab = _vocabulary(item["id"] for item in self.spirits)
         self.skill_vocab = _vocabulary(item["id"] for item in self.skills)
         self.effect_vocab = _vocabulary(item["id"] for item in self.buffs)
@@ -498,6 +662,7 @@ class ObservationEncoder:
         self._static_cache = {}
         self._stats_cache = {}
         self._speed_range_cache = {}
+        self._skill_cache = None
         self.category_vocab = _vocabulary(range(4))
         self.weather_vocab = _vocabulary(
             item["id"] for item in _load("weather.json").get("weathers", [])
@@ -604,6 +769,11 @@ class ObservationEncoder:
         return cached
 
     def _skill(self, raw):
+        cache = self._skill_cache
+        key = ("dict", id(raw)) if isinstance(raw, dict) else ("raw", raw)
+        cached = cache.get(key) if cache is not None else None
+        if cached is not None:
+            return cached
         fields = raw if isinstance(raw, dict) else {}
         if isinstance(raw, dict):
             item = self.skill_by_id.get(str(raw.get("skill_id", raw.get("id", ""))))
@@ -668,8 +838,19 @@ class ObservationEncoder:
             for effect in static["effects"]
         ]
         state_values, state_mask = _skill_state_values(fields)
-        return {
+        applied = [0.0] * (self.vocab_sizes["effect"] + self.vocab_sizes["mark"])
+        for kind, value in self.skill_applied_effects.get(numeric_skill_id, ()):
+            if kind == "buff":
+                applied[_index(value, self.effect_vocab)] = 1.0
+            elif kind == "mark":
+                applied[
+                    self.vocab_sizes["effect"] + _index(value, self.mark_vocab)
+                ] = 1.0
+        result = {
             "id": _index(skill_id, self.skill_vocab),
+            "effect_tag": self.skill_effect_tag_vectors.get(
+                numeric_skill_id, ZERO_EFFECT_TAG
+            ),
             "category": _index(category, self.category_vocab),
             "element": _index(element, self.element_vocab),
             "attribute_ids": [
@@ -678,6 +859,7 @@ class ObservationEncoder:
             "attribute_values": attributes,
             "attribute_mask": [True] * len(SKILL_ATTRIBUTE_KEYS),
             "effects": effects,
+            "applied": applied,
             "state_ids": [
                 self.skill_state_attribute_vocab[key]
                 for key in SKILL_STATE_ATTRIBUTE_KEYS
@@ -708,6 +890,9 @@ class ObservationEncoder:
             "static": static,
             "targets": targets,
         }
+        if cache is not None:
+            cache[key] = result
+        return result
 
     def _public_own(self, raw):
         name = raw.get("name", raw.get("spirit", ""))
@@ -728,7 +913,7 @@ class ObservationEncoder:
             "skills": [],
         }
 
-    def _pet(self, raw, is_own, nature=None):
+    def _pet(self, raw, is_own, nature=None, turn=0):
         name = raw.get("name", raw.get("spirit", ""))
         nature = nature if nature is not None else raw.get("nature")
         species = self.spirit_by_id.get(
@@ -796,6 +981,9 @@ class ObservationEncoder:
                 "source_trait": _index(
                     effect.get("source_trait_id"), self.trait_vocab
                 ),
+                "tag": self.effect_tag_vectors["buff"].get(
+                    effect.get("type"), ZERO_EFFECT_TAG
+                ),
                 "numeric": [
                     _number(effect.get("value"), 100),
                     duration_code(effect.get("duration")),
@@ -809,6 +997,7 @@ class ObservationEncoder:
                     )
                     / 2.0,
                     float(effect.get("source_pet", "") == name),
+                    _remaining_code(effect.get("expire_turn"), turn),
                 ],
                 "mask": True,
             }
@@ -837,6 +1026,11 @@ class ObservationEncoder:
             "numeric_mask": numeric_mask,
             "skills": skills,
             "effects": effects,
+            "buff_dense": _buff_dense(
+                raw.get("buffs", []),
+                turn,
+                [item["id"] for item in self.buffs],
+            ),
             "used_skill_history": raw.get("used_skill_history", []),
             "used_skill_ids": [
                 _index(
@@ -968,6 +1162,70 @@ class ObservationEncoder:
         unique = {action_key(candidate): candidate for candidate in pool}
         return list(unique.values()) or [{"kind": "unknown_skill"}]
 
+    def _event_effect_tag(self, event):
+        attribute = event.get("attribute")
+        if event.get("kind") == "mark" and isinstance(attribute, int):
+            tag = self.effect_tag_vectors["mark"].get(str(attribute))
+            if tag is not None:
+                return tag
+        source = event.get("source") or {}
+        if source.get("kind") == "mark":
+            tag = self.effect_tag_vectors["mark"].get(str(attribute))
+            if tag is not None:
+                return tag
+        if isinstance(attribute, str):
+            tag = self.effect_tag_vectors["buff"].get(attribute)
+            if tag is not None:
+                return tag
+        effect = event.get("effect")
+        if isinstance(effect, str):
+            tag = self.effect_tag_vectors["buff"].get(effect)
+            if tag is not None:
+                return tag
+        return ZERO_EFFECT_TAG
+
+    def _event_features(self, request, state):
+        side = request["side"]
+        enemy_side = "B" if side == "A" else "A"
+        phase = request.get("phase", "")
+        structured = state.get("events")
+        if structured:
+            return [
+                self._structured_event(event, side, index, len(structured))
+                for index, event in enumerate(structured)
+            ]
+        public_events = state.get("log", [])[-128:] or request.get("events", [])
+        events = []
+        for is_private, values in (
+            (False, public_events),
+            (True, request.get("private_events", [])),
+        ):
+            for index, event in enumerate(values):
+                line = event if isinstance(event, str) else event.get("line", "")
+                events.append(
+                    self._fallback_event(
+                        event,
+                        str(line),
+                        side,
+                        enemy_side,
+                        state,
+                        index,
+                        len(values),
+                        is_private,
+                        phase,
+                    )
+                )
+        return events
+
+    def event_batch(self, events, state, limit: int = 48, device="cpu"):
+        features = self._event_features(
+            {"side": "A", "phase": "action", "events": []}, {"events": events[-limit:]}
+        )
+        return {
+            key: torch.as_tensor(value, device=device)
+            for key, value in _event_tensor_block([features], limit, "cpu").items()
+        }
+
     def _event_vocab_index(self, value, vocab):
         return vocab.get(value, vocab.get(str(value), vocab.get("<UNK>", 1)))
 
@@ -1060,6 +1318,7 @@ class ObservationEncoder:
             "source_present": source["pet"],
             "target_present": target["pet"],
             "numeric": self._event_numeric(event, source, target, order, count),
+            "effect_tag": self._event_effect_tag(event),
             "mask": True,
             "public": bool(event.get("public", True)),
         }
@@ -1158,6 +1417,7 @@ class ObservationEncoder:
         return self._structured_event(synthetic, side, order, count)
 
     def encode(self, request):
+        self._skill_cache = {}
         state = request.get("state", {})
         side = request.get("side", "A")
         enemy_side = "B" if side == "A" else "A"
@@ -1168,10 +1428,14 @@ class ObservationEncoder:
             own_raw = request.get("team", [])
         team = request.get("team", [])
         own_pets = [
-            self._pet(raw, True, self._team_nature(team, index, raw))
+            self._pet(
+                raw, True, self._team_nature(team, index, raw), state.get("turn", 0)
+            )
             for index, raw in enumerate(own_raw)
         ]
-        enemy_pets = [self._pet(raw, False) for raw in enemy_raw]
+        enemy_pets = [
+            self._pet(raw, False, turn=state.get("turn", 0)) for raw in enemy_raw
+        ]
         public_state = request.get("public_state")
         if public_state is not None:
             public_own_raw = public_state.get("teams", {}).get(side, [])
@@ -1188,13 +1452,21 @@ class ObservationEncoder:
                     )
                     in public_log
                 ]
-                public_own.append(self._pet(public_raw, False))
+                public_own.append(
+                    self._pet(public_raw, False, turn=state.get("turn", 0))
+                )
         else:
-            public_own = [self._pet(self._public_own(raw), False) for raw in own_raw]
+            public_own = [
+                self._pet(self._public_own(raw), False, turn=state.get("turn", 0))
+                for raw in own_raw
+            ]
             public_enemy_raw = enemy_raw or [
                 {"name": name} for name in request.get("opponent_team", [])
             ]
-        public_pets = public_own + [self._pet(raw, False) for raw in public_enemy_raw]
+        public_pets = public_own + [
+            self._pet(raw, False, turn=state.get("turn", 0))
+            for raw in public_enemy_raw
+        ]
         bloodline_size = len(self.bloodline_vocab) + len(SPECIAL)
         enemy_bloodline_targets = []
         enemy_bloodline_mask = []
@@ -1223,34 +1495,7 @@ class ObservationEncoder:
                     for value in mapped:
                         allowed[_index(value, self.bloodline_vocab)] = True
             enemy_bloodline_allowed.append(allowed)
-        structured = state.get("events")
-        if structured:
-            events = [
-                self._structured_event(event, side, index, len(structured))
-                for index, event in enumerate(structured)
-            ]
-        else:
-            public_events = state.get("log", [])[-128:] or request.get("events", [])
-            events = []
-            for is_private, values in (
-                (False, public_events),
-                (True, request.get("private_events", [])),
-            ):
-                for index, event in enumerate(values):
-                    line = event if isinstance(event, str) else event.get("line", "")
-                    events.append(
-                        self._fallback_event(
-                            event,
-                            str(line),
-                            side,
-                            enemy_side,
-                            state,
-                            index,
-                            len(values),
-                            is_private,
-                            phase,
-                        )
-                    )
+        events = self._event_features(request, state)
         fields = []
         weather = state.get("weather")
         fields.append(
@@ -1263,11 +1508,31 @@ class ObservationEncoder:
                     ),
                 ],
                 "mask": weather is not None,
+                "tag": ZERO_EFFECT_TAG,
             }
         )
         for field_id, mark_side in enumerate((side, enemy_side), 1):
             for polarity in ("positive", "negative"):
                 mark = state.get("marks", {}).get(mark_side, {}).get(polarity)
+                mark_id = mark.get("id") if isinstance(mark, dict) else None
+                tag = (
+                    self.effect_tag_vectors["mark"].get(
+                        str(mark_id), ZERO_EFFECT_TAG
+                    )
+                    if mark_id is not None
+                    else ZERO_EFFECT_TAG
+                )
+                source = mark.get("source") if isinstance(mark, dict) else None
+                source = source if isinstance(source, dict) else {}
+                source_side = source.get("side")
+                source_index = source.get("index")
+                team = state.get("teams", {}).get(source_side) or ()
+                source_pet = (
+                    team[source_index]
+                    if isinstance(source_index, int)
+                    and 0 <= source_index < len(team)
+                    else None
+                )
                 fields.append(
                     {
                         "id": field_id + (0 if polarity == "positive" else 2),
@@ -1276,8 +1541,15 @@ class ObservationEncoder:
                             _number(
                                 mark.get("stacks") if isinstance(mark, dict) else 0
                             ),
+                            float(source_side == enemy_side),
+                            _index(
+                                source_pet.get("spirit_id") if source_pet else None,
+                                self.spirit_vocab,
+                            ),
+                            _index(source.get("trait"), self.trait_vocab),
                         ],
                         "mask": mark is not None,
+                        "tag": tag,
                     }
                 )
         for field_id, key in enumerate(("magic", "resonance_magic"), 5):
@@ -1290,6 +1562,7 @@ class ObservationEncoder:
                         _number(values.get(enemy_side)),
                     ],
                     "mask": bool(values),
+                    "tag": ZERO_EFFECT_TAG,
                 }
             )
         fields.append(
@@ -1297,6 +1570,7 @@ class ObservationEncoder:
                 "id": 7,
                 "numeric": [_number(state.get("turn", 0), 1000), 0.0],
                 "mask": True,
+                "tag": ZERO_EFFECT_TAG,
             }
         )
         active = state.get("active", {}).get(side, 0)
@@ -1307,7 +1581,7 @@ class ObservationEncoder:
                 {"kind": "lead", "lead": index} for index in range(len(own_raw))
             ]
         opponent_candidates = self.opponent_candidates(request)
-        return {
+        item = {
             "phase": _index(phase, self.phase_vocab),
             "phase_is_lead": phase == "lead",
             "side": _index("own", self.side_vocab),
@@ -1350,6 +1624,8 @@ class ObservationEncoder:
             ],
             "opponent_mask": [True] * len(opponent_candidates),
         }
+        self._skill_cache = None
+        return item
 
     def _stat_prior(self, species):
         base = species["stats"]
@@ -1735,6 +2011,106 @@ def _np_array(values, dtype=torch.float32, device=None):
     return np.asarray(values, dtype=_NP_DTYPES[dtype])
 
 
+def _event_tensor_block(features_list, max_events, device):
+    batch_size = len(features_list)
+    result = {
+        "events": _np_zeros(
+            batch_size, max_events, EVENT_FEATURES, dtype=torch.float32, device=device
+        ),
+        "event_mask": _np_zeros(
+            batch_size, max_events, dtype=torch.bool, device=device
+        ),
+        "event_public_mask": _np_zeros(
+            batch_size, max_events, dtype=torch.bool, device=device
+        ),
+        "event_kind_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_phase_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_action_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_effect_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_source_kind_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_target_kind_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_skill_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_trait_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_source_spirit_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_source_trait_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_target_spirit_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_target_trait_ids": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_source_indices": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_target_indices": _np_zeros(
+            batch_size, max_events, dtype=torch.long, device=device
+        ),
+        "event_source_present": _np_zeros(
+            batch_size, max_events, dtype=torch.bool, device=device
+        ),
+        "event_target_present": _np_zeros(
+            batch_size, max_events, dtype=torch.bool, device=device
+        ),
+        "event_effect_tags": _np_zeros(
+            batch_size, max_events, EFFECT_TAG_DIM, dtype=torch.float32, device=device
+        ),
+    }
+    for batch_index, events in enumerate(features_list):
+        for event_index, event in enumerate(events):
+            result["events"][batch_index, event_index] = _np_array(
+                event["numeric"], dtype=torch.float32, device=device
+            )
+            for key, event_key in (
+                ("event_kind_ids", "kind"),
+                ("event_phase_ids", "phase"),
+                ("event_action_ids", "action"),
+                ("event_effect_ids", "effect"),
+                ("event_source_kind_ids", "source_kind"),
+                ("event_target_kind_ids", "target_kind"),
+                ("event_skill_ids", "skill"),
+                ("event_trait_ids", "trait"),
+                ("event_source_spirit_ids", "source_spirit"),
+                ("event_source_trait_ids", "source_trait"),
+                ("event_target_spirit_ids", "target_spirit"),
+                ("event_target_trait_ids", "target_trait"),
+                ("event_source_indices", "source_index"),
+                ("event_target_indices", "target_index"),
+            ):
+                result[key][batch_index, event_index] = event[event_key]
+            result["event_mask"][batch_index, event_index] = event["mask"]
+            result["event_public_mask"][batch_index, event_index] = event["public"]
+            result["event_source_present"][batch_index, event_index] = event[
+                "source_present"
+            ]
+            result["event_target_present"][batch_index, event_index] = event[
+                "target_present"
+            ]
+            result["event_effect_tags"][batch_index, event_index] = _np_array(
+                event["effect_tag"], dtype=torch.float32, device=device
+            )
+    return result
+
+
 def collate_inputs(items, device="cpu"):
     if not items:
         return {}
@@ -1790,6 +2166,31 @@ def collate_inputs(items, device="cpu"):
                 for item in items
                 for key in ("own_pets", "enemy_pets")
                 for pet in item[key]
+            ),
+            default=0,
+        ),
+    )
+    buff_dense_dim = max(
+        1,
+        max(
+            (
+                len(pet["buff_dense"])
+                for item in items
+                for key in ("own_pets", "enemy_pets")
+                for pet in item[key]
+            ),
+            default=0,
+        ),
+    )
+    skill_applied_dim = max(
+        1,
+        max(
+            (
+                len(skill["applied"])
+                for item in items
+                for key in ("own_pets", "enemy_pets")
+                for pet in item[key]
+                for skill in pet["skills"]
             ),
             default=0,
         ),
@@ -2013,6 +2414,14 @@ def collate_inputs(items, device="cpu"):
             dtype=torch.bool,
             device=device,
         )
+        result[f"{prefix}_skill_effect_tags"] = _np_zeros(
+            batch_size,
+            max_pets,
+            max_skills,
+            EFFECT_TAG_DIM,
+            dtype=torch.float32,
+            device=device,
+        )
         result[f"{prefix}_skill_state_ids"] = _np_zeros(
             batch_size,
             max_pets,
@@ -2059,7 +2468,18 @@ def collate_inputs(items, device="cpu"):
             device=device,
         )
         result[f"{prefix}_effects"] = _np_zeros(
-            batch_size, max_pets, max_effects, 6, dtype=torch.float32, device=device
+            batch_size, max_pets, max_effects, 7, dtype=torch.float32, device=device
+        )
+        result[f"{prefix}_buff_dense"] = _np_zeros(
+            batch_size, max_pets, buff_dense_dim, dtype=torch.float32, device=device
+        )
+        result[f"{prefix}_skill_applied"] = _np_zeros(
+            batch_size,
+            max_pets,
+            max_skills,
+            skill_applied_dim,
+            dtype=torch.float32,
+            device=device,
         )
         result[f"{prefix}_effect_ids"] = _np_zeros(
             batch_size, max_pets, max_effects, dtype=torch.long, device=device
@@ -2072,6 +2492,14 @@ def collate_inputs(items, device="cpu"):
         )
         result[f"{prefix}_effect_mask"] = _np_zeros(
             batch_size, max_pets, max_effects, dtype=torch.bool, device=device
+        )
+        result[f"{prefix}_effect_tags"] = _np_zeros(
+            batch_size,
+            max_pets,
+            max_effects,
+            EFFECT_TAG_DIM,
+            dtype=torch.float32,
+            device=device,
         )
     result["public_pet_state_ids"] = _np_zeros(
         batch_size,
@@ -2097,71 +2525,13 @@ def collate_inputs(items, device="cpu"):
     result.update(
         {
             "fields": _np_zeros(
-                batch_size, max_fields, 5, dtype=torch.float32, device=device
+                batch_size, max_fields, FIELD_DIM, dtype=torch.float32, device=device
+            ),
+            "field_tags": _np_zeros(
+                batch_size, max_fields, EFFECT_TAG_DIM, dtype=torch.float32, device=device
             ),
             "field_mask": _np_zeros(
                 batch_size, max_fields, dtype=torch.bool, device=device
-            ),
-            "events": _np_zeros(
-                batch_size,
-                max_events,
-                EVENT_FEATURES,
-                dtype=torch.float32,
-                device=device,
-            ),
-            "event_mask": _np_zeros(
-                batch_size, max_events, dtype=torch.bool, device=device
-            ),
-            "event_public_mask": _np_zeros(
-                batch_size, max_events, dtype=torch.bool, device=device
-            ),
-            "event_kind_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_phase_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_action_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_effect_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_source_kind_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_target_kind_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_skill_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_trait_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_source_spirit_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_source_trait_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_target_spirit_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_target_trait_ids": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_source_indices": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_target_indices": _np_zeros(
-                batch_size, max_events, dtype=torch.long, device=device
-            ),
-            "event_source_present": _np_zeros(
-                batch_size, max_events, dtype=torch.bool, device=device
-            ),
-            "event_target_present": _np_zeros(
-                batch_size, max_events, dtype=torch.bool, device=device
             ),
             "own_resonance": _np_zeros(
                 batch_size, 8, dtype=torch.float32, device=device
@@ -2319,6 +2689,9 @@ def collate_inputs(items, device="cpu"):
             ),
         }
     )
+    result.update(
+        _event_tensor_block([item["events"] for item in items], max_events, device)
+    )
     for batch_index, item in enumerate(items):
         for prefix in ("own", "enemy", "public"):
             for pet_index, pet in enumerate(item[f"{prefix}_pets"]):
@@ -2377,6 +2750,9 @@ def collate_inputs(items, device="cpu"):
                 )
                 if prefix == "public":
                     continue
+                result[f"{prefix}_buff_dense"][batch_index, pet_index] = _np_array(
+                    pet["buff_dense"], dtype=torch.float32, device=device
+                )
                 for skill_index, skill in enumerate(pet["skills"]):
                     result[f"{prefix}_skills"][batch_index, pet_index, skill_index] = (
                         _np_array(
@@ -2395,6 +2771,16 @@ def collate_inputs(items, device="cpu"):
                     result[f"{prefix}_skill_mask"][
                         batch_index, pet_index, skill_index
                     ] = skill["mask"]
+                    result[f"{prefix}_skill_applied"][
+                        batch_index, pet_index, skill_index
+                    ] = _np_array(
+                        skill["applied"], dtype=torch.float32, device=device
+                    )
+                    result[f"{prefix}_skill_effect_tags"][
+                        batch_index, pet_index, skill_index
+                    ] = _np_array(
+                        skill["effect_tag"], dtype=torch.float32, device=device
+                    )
                     result[f"{prefix}_skill_attribute_ids"][
                         batch_index, pet_index, skill_index
                     ] = _np_array(
@@ -2463,6 +2849,11 @@ def collate_inputs(items, device="cpu"):
                     result[f"{prefix}_effect_mask"][
                         batch_index, pet_index, effect_index
                     ] = effect["mask"]
+                    result[f"{prefix}_effect_tags"][
+                        batch_index, pet_index, effect_index
+                    ] = _np_array(
+                        effect["tag"], dtype=torch.float32, device=device
+                    )
         result["own_resonance"][batch_index] = _np_array(
             item["own_resonance"], dtype=torch.float32, device=device
         )
@@ -2484,41 +2875,17 @@ def collate_inputs(items, device="cpu"):
                 device=device,
             )
         for field_index, field in enumerate(item["fields"]):
+            numeric = list(field["numeric"][:FIELD_NUMERIC_DIM])
+            numeric += [0.0] * (FIELD_NUMERIC_DIM - len(numeric))
             result["fields"][batch_index, field_index] = _np_array(
-                [field["id"] / 10, *field["numeric"], float(field["mask"]), 0],
+                [field["id"] / 10, *numeric, float(field["mask"]), 0],
                 dtype=torch.float32,
                 device=device,
             )
-            result["field_mask"][batch_index, field_index] = field["mask"]
-        for event_index, event in enumerate(item["events"]):
-            result["events"][batch_index, event_index] = _np_array(
-                event["numeric"], dtype=torch.float32, device=device
+            result["field_tags"][batch_index, field_index] = _np_array(
+                field["tag"], dtype=torch.float32, device=device
             )
-            for key, event_key in (
-                ("event_kind_ids", "kind"),
-                ("event_phase_ids", "phase"),
-                ("event_action_ids", "action"),
-                ("event_effect_ids", "effect"),
-                ("event_source_kind_ids", "source_kind"),
-                ("event_target_kind_ids", "target_kind"),
-                ("event_skill_ids", "skill"),
-                ("event_trait_ids", "trait"),
-                ("event_source_spirit_ids", "source_spirit"),
-                ("event_source_trait_ids", "source_trait"),
-                ("event_target_spirit_ids", "target_spirit"),
-                ("event_target_trait_ids", "target_trait"),
-                ("event_source_indices", "source_index"),
-                ("event_target_indices", "target_index"),
-            ):
-                result[key][batch_index, event_index] = event[event_key]
-            result["event_mask"][batch_index, event_index] = event["mask"]
-            result["event_public_mask"][batch_index, event_index] = event["public"]
-            result["event_source_present"][batch_index, event_index] = event[
-                "source_present"
-            ]
-            result["event_target_present"][batch_index, event_index] = event[
-                "target_present"
-            ]
+            result["field_mask"][batch_index, field_index] = field["mask"]
         for key, mask_key in (
             ("own_candidates", "action_mask"),
             ("opponent_candidates", "opponent_mask"),

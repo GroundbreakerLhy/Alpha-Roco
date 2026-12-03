@@ -112,6 +112,6 @@ def enumerate_candidates(state, side: str, phase: str = "action") -> list[dict]:
     if state.active[side] < 0:
         return []
     random_state = random.getstate()
-    candidates = _action_candidates(copy.deepcopy(state), side)
+    candidates = _action_candidates(state, side)
     random.setstate(random_state)
     return candidates
