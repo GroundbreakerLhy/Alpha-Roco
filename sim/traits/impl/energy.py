@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ... import buffs as B
 from ... import skill_utils
+from ... import traits as T
 from ...enums import Element as E
 from ..registry import register
 from ..base import TraitHandler
@@ -15,7 +16,6 @@ from ..base import TraitHandler
 WATER = E.WATER
 EARTH = E.EARTH
 FANTASY = E.FANTASY
-NO_LIMIT = 999  # 视为无实际能量上限
 
 
 def _self(ctx):
@@ -215,7 +215,7 @@ class SharedDorm(TraitHandler):
     def modify_energy_limit(self, ctx):
         if not _self(ctx):
             return 0
-        return NO_LIMIT
+        return T.NO_LIMIT
 
 
 class StoneFeast(TraitHandler):

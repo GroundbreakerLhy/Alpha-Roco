@@ -186,13 +186,19 @@ class SoulBell(TraitHandler):
         ctx.set_state("first_entry_done", True)
         gain = ctx.state_of("charges", 0) * 5
         if gain > 0:
-            # 可突破上限：直接增加，不经过能量上限钳制
-            ctx.actor.energy += gain
-            T.emit(ctx.state, "energy_gain", scope="all", side=ctx.actor.side,
-                   subject=ctx.actor, energy_gain=gain)
+            ctx.set_state("entry_gain", True)
+            T.grant_energy(ctx.state, ctx.actor, gain)
+            ctx.set_state("entry_gain", False)
+
+    def modify_energy_limit(self, ctx):
+        if ctx.target is not ctx.actor:
+            return 0
+        return T.NO_LIMIT
 
     def modify_energy_gain(self, ctx):
         if ctx.target is not ctx.actor or not ctx.is_active():
+            return 0
+        if ctx.state_of("entry_gain", False):
             return 0
         return -4
 

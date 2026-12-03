@@ -181,7 +181,7 @@ _register_group(
         (
             7040640,
             "暖气",
-            0.70,
+            0.80,
             {
                 "counter_effects": (
                     ApplyBuff(

@@ -187,7 +187,7 @@ class Alkaloid(TraitHandler):
 class DrumUp(TraitHandler):
     trait_id = 200096
     name = "鼓气"
-    desc = "使用能耗为3的技能时，获得攻防+20%。"
+    desc = "使用能耗为3的技能时，获得双攻和双防+20%。"
     implemented = True
 
     def on_skill_end(self, ctx):
@@ -195,15 +195,15 @@ class DrumUp(TraitHandler):
             return
         if ctx.skill.energy_cost != 3:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.DEF, 2, source_kind="trait")
+        for buff_type in (B.BuffType.ATK, B.BuffType.SPATK, B.BuffType.DEF, B.BuffType.SPDEF):
+            B.grant_buff(ctx.actor, buff_type, 2, source_kind="trait")
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
         n = pet.trait_state.get("uses", 0)
         if n <= 0:
             return None
-        return [{"name": "物攻&物防", "layers": n, "per": "20%", "gain": True}]
+        return [{"name": "双攻&双防", "layers": n, "per": "20%", "gain": True}]
 
 
 class GreedyAlgorithm(TraitHandler):
@@ -480,7 +480,7 @@ class SpreadErosion(TraitHandler):
 class SkillLock(TraitHandler):
     trait_id = 200300
     name = "上锁"
-    desc = "对手本回合使用的技能，冷却1回合。"
+    desc = "敌方本回合使用的技能，冷却1回合。"
     implemented = True
 
     def on_skill_start(self, ctx):
@@ -709,11 +709,13 @@ class WindRideCombo(TraitHandler):
 class ConcentratedAlkaloid(TraitHandler):
     trait_id = 280008
     name = "高浓生物碱"
-    desc = "使用技能时，敌方获得2层中毒。"
+    desc = "使用草系技能时，敌方获得3层中毒。"
     implemented = True
 
     def on_skill_start(self, ctx):
         if ctx.subject is not ctx.actor or ctx.skill is None:
+            return
+        if ctx.skill.element != E.GRASS:
             return
         target = ctx.target
         if target is None or target.side == ctx.actor.side:
@@ -721,7 +723,7 @@ class ConcentratedAlkaloid(TraitHandler):
         B.grant_buff(
             target,
             B.BuffType.POISON,
-            2,
+            3,
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",

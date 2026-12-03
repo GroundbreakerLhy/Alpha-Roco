@@ -17,6 +17,8 @@ from ..trait_source import trait_source_context
 from .base import TraitContext, TraitHandler
 from .registry import get_handler, info, register, report  # noqa: F401
 
+NO_LIMIT = 999  # 视为无实际能量上限
+
 __all__ = [
     "TraitContext",
     "TraitHandler",
@@ -39,6 +41,7 @@ __all__ = [
     "query_hit_count",
     "query_lifesteal",
     "query_energy_limit",
+    "NO_LIMIT",
     "query_heal",
     "query_energy_gain",
     "take_skip_windup",
@@ -672,11 +675,14 @@ def query_energy_shortfall(
 
 def grant_energy(state: BattleState, pet: BattlePet, amount: int, **kw) -> int:
     """给精灵回复能量（含能量上限修正），返回实际回复量并广播 energy_gain。
-    供引擎（battle._add_energy）与特性 handler 共用，保证能量上限一致。"""
+    供引擎（battle._add_energy）与特性 handler 共用，保证能量上限一致。
+
+    上限只截断本次回复，不压低已被特性突破上限的能量。
+    """
     limit = query_energy_limit(state, pet)
     amount = query_energy_gain(state, pet, amount)
     before = pet.energy
-    pet.energy = min(limit, pet.energy + amount)
+    pet.energy = max(pet.energy, min(limit, pet.energy + amount))
     gained = pet.energy - before
     if gained > 0:
         context = events.current_context()

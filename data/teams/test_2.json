@@ -1,0 +1,119 @@
+{
+    "resonace": 2,
+    "team": [
+        {
+            "spirit": "巨灵石",
+            "nature": 22,
+            "ivs": {
+                "hp": 10,
+                "atk": 10,
+                "def": 0,
+                "spatk": 0,
+                "spdef": 0,
+                "speed": 10
+            },
+            "bloodline": 13,
+            "skills": [
+                "地震",
+                "魔能爆",
+                "岩土暴击",
+                "冰天雪地"
+            ]
+        },
+        {
+            "spirit": "咔咔鸟",
+            "nature": 20,
+            "ivs": {
+                "hp": 10,
+                "atk": 0,
+                "def": 0,
+                "spatk": 10,
+                "spdef": 0,
+                "speed": 10
+            },
+            "bloodline": 3,
+            "skills": [
+                "羽化加速",
+                "冰爪",
+                "飞箭",
+                "音波弹"
+            ]
+        },
+        {
+            "spirit": "火羽",
+            "nature": 20,
+            "ivs": {
+                "hp": 10,
+                "atk": 0,
+                "def": 0,
+                "spatk": 10,
+                "spdef": 0,
+                "speed": 10
+            },
+            "bloodline": 14,
+            "skills": [
+                "怒火",
+                "回旋风暴",
+                "幽灵爆发",
+                "焚烧烙印"
+            ]
+        },
+        {
+            "spirit": "卡瓦重（雪山附近的样子）",
+            "nature": 22,
+            "ivs": {
+                "hp": 10,
+                "atk": 10,
+                "def": 0,
+                "spatk": 0,
+                "spdef": 0,
+                "speed": 10
+            },
+            "bloodline": 14,
+            "skills": [
+                "速冻",
+                "晒太阳",
+                "冰雹",
+                "筛管奔流"
+            ]
+        },
+        {
+            "spirit": "古卷执政官",
+            "nature": 20,
+            "ivs": {
+                "hp": 10,
+                "atk": 0,
+                "def": 0,
+                "spatk": 10,
+                "spdef": 0,
+                "speed": 10
+            },
+            "bloodline": 3,
+            "skills": [
+                "叠加态",
+                "先发制人",
+                "嗜痛",
+                "蓄能轰击"
+            ]
+        },
+        {
+            "spirit": "龙息帕尔",
+            "nature": 1,
+            "ivs": {
+                "hp": 10,
+                "atk": 10,
+                "def": 10,
+                "spatk": 0,
+                "spdef": 0,
+                "speed": 0
+            },
+            "bloodline": 1,
+            "skills": [
+                "力量增效",
+                "先发制人",
+                "极限撕裂",
+                "火云车"
+            ]
+        }
+    ]
+}

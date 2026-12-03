@@ -26,6 +26,7 @@ from ..ops import (
     ConvertBuffToMark,
     DispelBuffs,
     DispelMarks,
+    DoubleBuffs,
     EnemySwitchedThisTurn,
     GainEnergy,
     Heal,
@@ -53,6 +54,7 @@ from ..registry import bind_skill, register
 
 STAR_MARK = 7  # 星陨印记（负面）
 LIGHT_ELEMENT = 4  # 光系
+WING_ELEMENT = 12  # 翼系
 
 
 # ==================== 家族声明与登记表 ====================
@@ -389,13 +391,14 @@ class WeatherAttack(OpsSkill):
     """
 
     def __init__(self, skill_id, name, category, weather_id,
-                 power_percent=0.0, energy_delta=0, hits=1):
+                 power_percent=0.0, power_flat=0.0, energy_delta=0, hits=1):
         self.skill_id = skill_id
         self.name = name
         self.category = category
         self.hit_count_flat = hits - 1
         self.weather_id = weather_id
         self.weather_power = power_percent
+        self.weather_power_flat = power_flat
         self.weather_energy = energy_delta
         self.implemented = True
 
@@ -403,6 +406,7 @@ class WeatherAttack(OpsSkill):
         percent, flat = super().modify_power(ctx)
         if ctx.weather == self.weather_id:
             percent += self.weather_power
+            flat += self.weather_power_flat
         return (percent, flat)
 
     def modify_energy_cost(self, ctx):
@@ -414,7 +418,7 @@ class WeatherAttack(OpsSkill):
 
 for _handler in (
     WeatherAttack(7050490, "沉溺", 0, weather.RAIN, energy_delta=-2),
-    WeatherAttack(7090460, "雪原狩猎", 0, weather.BLIZZARD, power_percent=50),
+    WeatherAttack(7090460, "雪原狩猎", 0, weather.BLIZZARD, power_flat=50),
 ):
     register(_handler)
 
@@ -623,7 +627,7 @@ register(FireGrowth())
 
 
 class WarmSun(OpsSkill):
-    """造成物伤；每使用 1 次其他火系技能威力永久 +40，使用本技能后重置。"""
+    """造成物伤；每使用 1 次其他火系技能威力永久 +60，使用本技能后重置。"""
 
     skill_id = 7040690
     name = "暖阳"
@@ -641,7 +645,7 @@ class WarmSun(OpsSkill):
     def modify_power(self, ctx):
         percent, flat = super().modify_power(ctx)
         base = ctx.state_of("fire_seen", 0)
-        flat += 40 * max(0, self._other_fire_uses(ctx) - base)
+        flat += 60 * max(0, self._other_fire_uses(ctx) - base)
         return (percent, flat)
 
     def on_after_use(self, ctx):
@@ -1792,6 +1796,28 @@ class InterceptFist(OpsSkill):
 register(InterceptFist())
 
 
+# ---------------- 7150380 飞箭 ----------------
+class FlyingArrow(OpsSkill):
+    """造成魔伤，3 连击；巧变：翼系防御技能。"""
+
+    skill_id = 7150380
+    name = "飞箭"
+    category = 1
+    hit_count_flat = 2
+    implemented = True
+
+    def on_bind(self, pet, skill):
+        pool = [
+            skill_by_id(sid)
+            for sid, raw in build_skill_map().items()
+            if raw["element"] == WING_ELEMENT and raw["category"] == 2
+        ]
+        return {"morph_pool": pool}
+
+
+register(FlyingArrow())
+
+
 # ---------------- 7150200 羽刃 ----------------
 class FeatherBlade(OpsSkill):
     """造成物伤；应对状态：回合结束使敌方紧急脱离。"""
@@ -2225,6 +2251,34 @@ class Pursuit(OpsSkill):
 
 
 register(Pursuit())
+
+
+# 7020550 魔能爆
+class MagicBurst(OpsSkill):
+    """造成魔伤；使用时消耗全部能量，威力按消耗量查表，10 点为上限。
+
+    威力 = 数据桩值 1 + 增量表前缀和。增量表按消耗 0~10 点逐点给出：
+    45 / 25 / 20 / 20 / 25 / 20 / 10 / 15 / 10 / 10 / 10；超过 10 点不再增加，
+    能量照常全部消耗。使用后能量清零。
+    """
+
+    skill_id = 7020550
+    name = "魔能爆"
+    category = 1
+    implemented = True
+
+    _POWER_GAIN = (45, 25, 20, 20, 25, 20, 10, 15, 10, 10, 10)
+
+    def modify_power(self, ctx):
+        percent, flat = super().modify_power(ctx)
+        spent = min(ctx.actor.energy, len(self._POWER_GAIN) - 1)
+        return (percent, flat + sum(self._POWER_GAIN[: spent + 1]))
+
+    def on_after_use(self, ctx):
+        ctx.actor.energy = 0
+
+
+register(MagicBurst())
 
 
 # 7020600 蓄能轰击
@@ -2732,6 +2786,61 @@ class PseudoParasite(OpsSkill):
 
 
 register(PseudoParasite())
+
+
+# ---------------- 7090140 极寒领域 ----------------
+class FrozenDomain(OpsSkill):
+    """造成魔伤；敌方有冻结时本次威力 +60，应对状态：使冻结翻倍。"""
+
+    skill_id = 7090140
+    name = "极寒领域"
+    category = 1
+    counter_target = COUNTER_STATUS
+    implemented = True
+
+    def modify_power(self, ctx):
+        percent, flat = super().modify_power(ctx)
+        enemy = ctx.opponent()
+        if enemy is not None and buffs.get_buff_value(enemy, buffs.BuffType.FREEZE) > 0:
+            flat += 60
+        return (percent, flat)
+
+    counter_effects = (
+        DoubleBuffs(kind="debuff", target=ENEMY),
+    )
+
+
+register(FrozenDomain())
+
+
+# ---------------- 7060120 过曝 ----------------
+class Overexposure(OpsSkill):
+    """造成魔伤；每使用过 1 个其他系别技能，本技能威力永久 +30。
+
+    按使用记录统计**不同**的、属性与自身不同的技能个数（"1个"计技能数而非次数），
+    记录只增不减，动态计算与"永久"等价。
+    """
+
+    skill_id = 7060120
+    name = "过曝"
+    category = 1
+    implemented = True
+
+    def modify_power(self, ctx):
+        percent, flat = super().modify_power(ctx)
+        skill_map = build_skill_map()
+        own = skill_map[self.skill_id]["element"]
+        distinct = {
+            sid
+            for sid in ctx.actor.used_skill_counts
+            if sid != self.skill_id
+            and sid in skill_map
+            and skill_map[sid]["element"] != own
+        }
+        return (percent, flat + 30 * len(distinct))
+
+
+register(Overexposure())
 
 
 # ---------------- 7150080 翼击 ----------------

@@ -1,7 +1,7 @@
 {
-  "source": "biligame wiki Module:PetData/SkillCatalog + biligame nrc wiki Module:Pets/data/Skills (S4)",
-  "fetchedAt": "2026-10-06T05:45:47.496083+00:00",
-  "count": 580,
+  "source": "biligame wiki Module:PetData/SkillCatalog + biligame nrc wiki Module:Pets/data/Skills + Module:精灵图鉴/S5/数据/技能（S5）",
+  "fetchedAt": "2026-12-03T08:38:57.857466+00:00",
+  "count": 609,
   "categories": {
     "物攻": 0,
     "魔攻": 1,
@@ -226,7 +226,7 @@
       "energyCost": 0,
       "power": 1,
       "desc": "造成魔伤，使用时消耗所有能量，消耗越高，伤害越高。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -1280,7 +1280,7 @@
       "element": 1,
       "category": 1,
       "energyCost": 4,
-      "power": 50,
+      "power": 60,
       "desc": "造成魔伤，自己每有1能量，本次技能威力+10。",
       "done": true,
       "tested": false
@@ -1677,7 +1677,7 @@
       "category": 1,
       "energyCost": 2,
       "power": 40,
-      "desc": "造成魔伤，驱散敌方所有印记，每驱散1层，获得物攻+20%。",
+      "desc": "造成魔伤，驱散敌方所有印记，每驱散1层，获得魔攻+20%。",
       "done": false,
       "tested": false
     },
@@ -1732,7 +1732,7 @@
       "category": 2,
       "energyCost": 2,
       "power": null,
-      "desc": "减伤70%，应对攻击：下一次攻击时，技能威力+50。",
+      "desc": "减伤80%，应对攻击：下一次攻击时，技能威力+50。",
       "done": true,
       "tested": false
     },
@@ -1876,7 +1876,7 @@
       "energyCost": 5,
       "power": null,
       "desc": "将天气改为雨天，持续8回合。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -2118,7 +2118,7 @@
       "energyCost": 3,
       "power": 60,
       "desc": "造成魔伤，每使用过1个其他系别技能，本技能威力永久+30。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -2270,7 +2270,7 @@
       "element": 4,
       "category": 0,
       "energyCost": 4,
-      "power": 115,
+      "power": 100,
       "desc": "造成物伤，选择：敌方携带光系技能时威力+50或应对状态时被应对的技能变为透射。",
       "done": true,
       "tested": false
@@ -2556,7 +2556,7 @@
       "element": 16,
       "category": 1,
       "energyCost": 3,
-      "power": 75,
+      "power": 85,
       "desc": "造成魔伤，每受到1次抵抗的技能攻击（不含连击），本技能威力永久+20。",
       "done": false,
       "tested": false
@@ -2987,7 +2987,7 @@
       "energyCost": 6,
       "power": 105,
       "desc": "造成魔伤，若敌方有冻结，本次技能威力+60，应对状态：使冻结翻倍。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -3788,7 +3788,7 @@
       "element": 8,
       "category": 0,
       "energyCost": 3,
-      "power": 75,
+      "power": 85,
       "desc": "造成物伤，敌方获得1层引电。",
       "done": true,
       "tested": false
@@ -4041,7 +4041,7 @@
       "element": 9,
       "category": 1,
       "energyCost": 3,
-      "power": 35,
+      "power": 40,
       "desc": "造成魔伤，1连击，若敌方有中毒效果，本次技能连击数+2。",
       "done": false,
       "tested": false
@@ -4458,9 +4458,9 @@
       "name": "破防",
       "element": 11,
       "category": 3,
-      "energyCost": 2,
+      "energyCost": 1,
       "power": null,
-      "desc": "敌方获得双防-70%，应对防御：额外使被应对技能冷却2回合。",
+      "desc": "敌方获得双防-80%，应对防御：额外使被应对技能冷却2回合。",
       "done": false,
       "tested": false
     },
@@ -4923,7 +4923,7 @@
       "energyCost": 3,
       "power": 40,
       "desc": "造成魔伤，3连击。巧变：翼系防御技能。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -5174,7 +5174,7 @@
       "element": 13,
       "category": 1,
       "energyCost": 3,
-      "power": 110,
+      "power": 95,
       "desc": "造成魔伤，自己有减益时本技能能耗-1，选择：自己获得萌化或解除萌化。",
       "done": false,
       "tested": false
@@ -5187,7 +5187,7 @@
       "energyCost": 4,
       "power": null,
       "desc": "自己获得1层萌芽印记。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -5550,7 +5550,7 @@
       "energyCost": 2,
       "power": null,
       "desc": "自己获得100%吸血。",
-      "done": false,
+      "done": true,
       "tested": false
     },
     {
@@ -6120,8 +6120,8 @@
       "element": 2,
       "category": 0,
       "energyCost": 2,
-      "power": 70,
-      "desc": "造成物伤，每使用1次其他火系技能，威力永久+40，使用本技能后重置。",
+      "power": 65,
+      "desc": "造成物伤，每使用1次其他火系技能，威力永久+60，使用本技能后重置。",
       "done": true,
       "tested": false
     },
@@ -6386,6 +6386,325 @@
       "energyCost": 2,
       "power": null,
       "desc": "减伤80%，应对攻击：以魔法伤害触发敌方的星陨效果。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7120310,
+      "name": "投毒",
+      "element": 9,
+      "category": 0,
+      "energyCost": 3,
+      "power": 90,
+      "desc": "造成物伤，使敌方获得至少2次中毒后，每次使用本技能攻击中毒目标时威力+25。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7160440,
+      "name": "恋恋不舍",
+      "element": 13,
+      "category": 1,
+      "energyCost": 4,
+      "power": 110,
+      "desc": "造成魔伤，使敌方获得至少3次减益后，本技能威力永久+30。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7170380,
+      "name": "灵扰",
+      "element": 14,
+      "category": 0,
+      "energyCost": 3,
+      "power": 25,
+      "desc": "造成物伤，3连击。偷取敌方能量至少1次后，本技能连击数永久+1。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7030630,
+      "name": "外附传播",
+      "element": 1,
+      "category": 2,
+      "energyCost": 3,
+      "power": null,
+      "desc": "减伤80%，应对攻击：敌方获得2层寄生。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100350,
+      "name": "深红龙击",
+      "element": 7,
+      "category": 0,
+      "energyCost": 5,
+      "power": 115,
+      "desc": "造成物伤。自己每进入1次蓄力状态，本技能能耗永久-2。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7190540,
+      "name": "混合态",
+      "element": 17,
+      "category": 3,
+      "energyCost": 1,
+      "power": null,
+      "desc": "敌方获得随机10层属性减益。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7080480,
+      "name": "碎银",
+      "element": 5,
+      "category": 1,
+      "energyCost": 10,
+      "power": 170,
+      "desc": "造成魔伤，消耗至少10能量后，本技能能耗永久-5。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7030640,
+      "name": "果粒",
+      "element": 1,
+      "category": 1,
+      "energyCost": 3,
+      "power": 45,
+      "desc": "造成魔伤，2连击。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7160430,
+      "name": "筑梦",
+      "element": 13,
+      "category": 3,
+      "energyCost": 7,
+      "power": null,
+      "desc": "将天气改为霞光梦境，持续8回合。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7170390,
+      "name": "地缚灵",
+      "element": 14,
+      "category": 3,
+      "energyCost": 2,
+      "power": null,
+      "desc": "敌方获得双防-70%，若敌方本回合更换精灵，敌方额外获得速度-50。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7110470,
+      "name": "过充电",
+      "element": 8,
+      "category": 0,
+      "energyCost": 2,
+      "power": 65,
+      "desc": "造成物伤，聚能至少1次后，本技能威力永久+30。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100370,
+      "name": "荒芜之噬",
+      "element": 7,
+      "category": 0,
+      "energyCost": 5,
+      "power": 130,
+      "desc": "造成物伤，若击败敌方，自己等级+20。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7110480,
+      "name": "重启",
+      "element": 8,
+      "category": 3,
+      "energyCost": 0,
+      "power": null,
+      "desc": "本回合和下个回合的结束时，自己返场。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7050550,
+      "name": "离岸流",
+      "element": 3,
+      "category": 0,
+      "energyCost": 5,
+      "power": 125,
+      "desc": "造成物伤，使用至少2次水系技能后，本技能能耗永久-3。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7021290,
+      "name": "蛋壳",
+      "element": 0,
+      "category": 2,
+      "energyCost": 2,
+      "power": null,
+      "desc": "减伤60%，应对攻击：驱散敌方所有增益。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7130380,
+      "name": "夏蛰",
+      "element": 10,
+      "category": 3,
+      "energyCost": 4,
+      "power": null,
+      "desc": "己方队伍获得2次随机奉献，应对防御：获得所有种类的奉献各1次。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7090490,
+      "name": "热桥",
+      "element": 6,
+      "category": 2,
+      "energyCost": 2,
+      "power": null,
+      "desc": "减伤80%，应对攻击：敌方获得魔防-60%。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7080490,
+      "name": "矿物置换",
+      "element": 5,
+      "category": 3,
+      "energyCost": 1,
+      "power": null,
+      "desc": "自己获得魔攻+120%和3回合禁足。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7190530,
+      "name": "蓝移",
+      "element": 17,
+      "category": 1,
+      "energyCost": 4,
+      "power": 110,
+      "desc": "造成魔伤，使敌方获得至少4层星陨后，每次使用本技能可使敌方获得1层星陨。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7050570,
+      "name": "间歇泉",
+      "element": 3,
+      "category": 0,
+      "energyCost": 4,
+      "power": 115,
+      "desc": "造成物伤，自己每有1层减益，本技能能耗-1。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7090480,
+      "name": "严霜",
+      "element": 6,
+      "category": 3,
+      "energyCost": 4,
+      "power": null,
+      "desc": "敌方获得8层冻结。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7170370,
+      "name": "冥暗诅咒",
+      "element": 14,
+      "category": 3,
+      "energyCost": 2,
+      "power": null,
+      "desc": "敌方失去5能量，且下回合末回复3能量，应对防御：下回合不回复能量。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7090500,
+      "name": "冷冻",
+      "element": 6,
+      "category": 0,
+      "energyCost": 4,
+      "power": 100,
+      "desc": "造成物伤，使敌方获得至少2次冻结后，每次使用本技能可使敌方能耗+1。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7030650,
+      "name": "维管束重构",
+      "element": 1,
+      "category": 1,
+      "energyCost": 4,
+      "power": 110,
+      "desc": "造成魔伤，自己累计回复至少40%生命后，每次使用本技能可回复3能量。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100390,
+      "name": "龙之爪牙",
+      "element": 7,
+      "category": 0,
+      "energyCost": 3,
+      "power": 25,
+      "desc": "蓄力，造成物伤，5连击。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100400,
+      "name": "圣龙狂斩",
+      "element": 7,
+      "category": 0,
+      "energyCost": 3,
+      "power": 160,
+      "desc": "造成大量物伤，自己等级-5。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100380,
+      "name": "画龙点睛",
+      "element": 7,
+      "category": 3,
+      "energyCost": 1,
+      "power": null,
+      "desc": "蓄力，自己获得双攻+80%和速度+30。任意方式蓄力2次后，本技能不再需要蓄力。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7050560,
+      "name": "续杯",
+      "element": 3,
+      "category": 3,
+      "energyCost": 2,
+      "power": null,
+      "desc": "自己获得双攻+50%，本技能能耗每-1，额外获得50%。",
+      "done": false,
+      "tested": false
+    },
+    {
+      "id": 7100360,
+      "name": "咒火",
+      "element": 7,
+      "category": 3,
+      "energyCost": 3,
+      "power": null,
+      "desc": "蓄力，自己获得2层龙噬印记。",
       "done": false,
       "tested": false
     }

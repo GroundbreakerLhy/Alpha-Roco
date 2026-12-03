@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from ... import buffs, skill_utils
+from ... import buffs, skill_utils, weather
 from ...data_loader import build_skill_map, load_spirits
 from ..ops import (
     AddMark,
@@ -34,6 +34,7 @@ from ..ops import (
     Repeat,
     SELF,
     SELF_BACKLINE,
+    SetWeather,
     SkillGrowth,
     When,
     apply_effects,
@@ -79,6 +80,7 @@ for _handler in (
     BuffStatus(7050220, "润泽", buffs.BuffType.SPATK, 19, SELF),
     BuffStatus(7150120, "乘风", buffs.BuffType.SPEED, 12, SELF),
     BuffStatus(7150140, "暴风眼", buffs.BuffType.HIT_COUNT_PERCENT, 100, SELF),
+    BuffStatus(7180160, "贪婪", buffs.BuffType.LIFESTEAL, 10, SELF),
 ):
     register(_handler)
 
@@ -103,6 +105,7 @@ class MarkStatus(OpsSkill):
 
 for _handler in (
     MarkStatus(7030300, "光合作用", 10, 1, SELF),
+    MarkStatus(7160380, "加油", 8, 1, SELF),
     MarkStatus(7050240, "打湿", 11, 1, SELF),
 ):
     register(_handler)
@@ -1222,3 +1225,18 @@ class MindInsight(OpsSkill):
 
 
 register(MindInsight())
+
+
+# ---------------- 7050250 落雨 ----------------
+class Rainfall(OpsSkill):
+    """将天气改为雨天，持续 8 回合。"""
+
+    skill_id = 7050250
+    name = "落雨"
+    category = 3
+    implemented = True
+
+    status_effects = (SetWeather(weather_id=weather.RAIN, turns=8),)
+
+
+register(Rainfall())

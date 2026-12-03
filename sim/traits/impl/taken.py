@@ -144,7 +144,7 @@ class SpreadWings(TraitHandler):
     trait_id = 200127
     name = "展翅"
     desc = (
-        "在场时，自己携带的普通系技能变为翼系技能；若后于对手行动，自己受到的伤害+25%。"
+        "在场时，自己携带的普通系技能变为翼系技能；若后于敌方行动，自己受到的伤害+25%。"
     )
     implemented = True
 
@@ -158,7 +158,8 @@ class SpreadWings(TraitHandler):
     def modify_damage_taken(self, ctx):
         if not _self(ctx):
             return 0.0
-        if not ctx.is_first:
+        # ctx.is_first 为攻击方先手：敌方先手即自己后于敌方行动
+        if ctx.is_first:
             return 0.25
         return 0.0
 
