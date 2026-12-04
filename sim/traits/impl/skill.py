@@ -38,11 +38,11 @@ class BestCompanion(TraitHandler):
             return
         if ctx.extra.get("type_mult", 1.0) <= 1.0:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.DEF, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, 2, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.DEF, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, 2, source_kind="trait", state=ctx.state)
         T.grant_energy(ctx.state, ctx.actor, 2)
         ctx.add_state("triggers", 1)
 
@@ -67,7 +67,7 @@ class Soak(TraitHandler):
             return
         if ctx.skill.element != WATER:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -1, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -1, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -88,7 +88,7 @@ class WaveSurge(TraitHandler):
             return
         if ctx.skill.element != WATER:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -2, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -2, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -109,8 +109,8 @@ class FireFuel(TraitHandler):
             return
         if ctx.skill.element != FIRE:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -133,7 +133,12 @@ class Detonation(TraitHandler):
             return
         # 永久：PERMANENT 时长（下场不消失）
         B.grant_buff(
-            ctx.actor, B.BuffType.ATK, 3, B.DurationKind.PERMANENT, source_kind="trait"
+            ctx.actor,
+            B.BuffType.ATK,
+            3,
+            B.DurationKind.PERMANENT,
+            source_kind="trait",
+            state=ctx.state,
         )
         B.grant_buff(
             ctx.actor,
@@ -141,7 +146,7 @@ class Detonation(TraitHandler):
             3,
             B.DurationKind.PERMANENT,
             source_kind="trait",
-        )
+        state=ctx.state,)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -202,7 +207,7 @@ class Alkaloid(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class DrumUp(TraitHandler):
@@ -217,7 +222,7 @@ class DrumUp(TraitHandler):
         if ctx.skill.energy_cost != 3:
             return
         for buff_type in (B.BuffType.ATK, B.BuffType.SPATK, B.BuffType.DEF, B.BuffType.SPDEF):
-            B.grant_buff(ctx.actor, buff_type, 2, source_kind="trait")
+            B.grant_buff(ctx.actor, buff_type, 2, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -260,7 +265,7 @@ class GreedyAlgorithm(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class CrescentIceCream(TraitHandler):
@@ -303,7 +308,7 @@ class KaKaDash(TraitHandler):
             return
         if not ctx.is_first:
             return
-        B.grant_buff(ctx.actor, B.BuffType.HIT_COUNT_FLAT, 1, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.HIT_COUNT_FLAT, 1, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def on_skill_end(self, ctx):
@@ -346,7 +351,7 @@ class VenomGland(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class SoulBurn(TraitHandler):
@@ -369,7 +374,7 @@ class SoulBurn(TraitHandler):
                 source_side=ctx.actor.side,
                 source_pet=ctx.actor.name,
                 source_kind="debuff",
-            )
+            state=ctx.state,)
             ctx.add_state("burns", 1)
         elif ctx.skill.element == FIRE:
             B.grant_buff(
@@ -380,7 +385,7 @@ class SoulBurn(TraitHandler):
                 source_side=ctx.actor.side,
                 source_pet=ctx.actor.name,
                 source_kind="debuff",
-            )
+            state=ctx.state,)
 
 
 class Fireball(TraitHandler):
@@ -438,7 +443,7 @@ class BurstingCorn(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class DissolveSpread(TraitHandler):
@@ -465,7 +470,7 @@ class DissolveSpread(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class SpreadErosion(TraitHandler):
@@ -495,7 +500,7 @@ class SpreadErosion(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class SkillLock(TraitHandler):
@@ -664,7 +669,7 @@ class DissolveCorrosion(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class TakeoffBoost(TraitHandler):
@@ -717,7 +722,7 @@ class WindRideCombo(TraitHandler):
             return
         if ctx.skill.element != WING:
             return
-        B.grant_buff(ctx.actor, B.BuffType.HIT_COUNT_FLAT, 1, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.HIT_COUNT_FLAT, 1, source_kind="trait", state=ctx.state)
         ctx.add_state("uses", 1)
 
     def display(self, state, pet):
@@ -748,7 +753,7 @@ class ConcentratedAlkaloid(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class BumpScam(TraitHandler):

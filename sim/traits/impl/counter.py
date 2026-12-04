@@ -27,7 +27,7 @@ class DuelSkill(TraitHandler):
             30,
             B.DurationKind.PERMANENT,
             source_kind="trait",
-        )
+        state=ctx.state,)
 
     def display(self, state, pet):
         n = counter.get_counter_count(pet)
@@ -46,7 +46,7 @@ class WildSense(TraitHandler):
         if ctx.subject is not ctx.actor:
             return
         # 排序时生效；行动开始结算时引擎一次性消耗
-        B.grant_buff(ctx.actor, B.BuffType.PRIORITY, 1, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.PRIORITY, 1, source_kind="trait", state=ctx.state)
 
     def display(self, state, pet):
         n = B.get_buff_value(pet, B.BuffType.PRIORITY)

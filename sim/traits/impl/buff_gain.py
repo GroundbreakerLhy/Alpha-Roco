@@ -90,7 +90,7 @@ class Measure(TraitHandler):
             return
         if not B.is_buff(buff_type, value):
             return
-        B.grant_buff(ctx.actor, buff_type, value)
+        B.grant_buff(ctx.actor, buff_type, value, state=ctx.state)
 
 
 def register_buff_gain() -> None:

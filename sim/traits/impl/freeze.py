@@ -42,7 +42,7 @@ class AddSnowball(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class HideAndSeek(TraitHandler):
@@ -62,7 +62,7 @@ class HideAndSeek(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class Gotcha(TraitHandler):
@@ -84,7 +84,7 @@ class Gotcha(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
         if gained > 0:
             # 入场施加的冻结也算敌方获得冻结：手动广播以触发本特性
             T.on_buff_gain(
@@ -104,7 +104,7 @@ class Gotcha(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 def register_freeze() -> None:

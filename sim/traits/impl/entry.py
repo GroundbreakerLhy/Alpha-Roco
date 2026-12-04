@@ -112,8 +112,8 @@ class LibraryGuardian(TraitHandler):
             return
         if ctx.state.magic[ctx.actor.side] != 1:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, 10, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPATK, 10, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, 10, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPATK, 10, source_kind="trait", state=ctx.state)
 
     def display(self, state, pet):
         layers = sum(b.value for b in pet.buffs
@@ -135,8 +135,8 @@ class ConstructContractor(TraitHandler):
         enemy_side = "B" if ctx.actor.side == "A" else "A"
         if ctx.state.magic[enemy_side] != 1:
             return
-        B.grant_buff(ctx.actor, B.BuffType.DEF, 10, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 10, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.DEF, 10, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 10, source_kind="trait", state=ctx.state)
 
     def display(self, state, pet):
         layers = sum(b.value for b in pet.buffs
@@ -234,7 +234,7 @@ class Cleanliness(TraitHandler):
                 incoming, buff.buff_type, buff.value, buff.duration, ctx.state.turn,
                 buff.source_side, buff.source_pet, buff.source_kind,
                 source_trait_id=buff.source_trait_id,
-            )
+            state=ctx.state,)
 
 
 class Scavenge(TraitHandler):
@@ -358,7 +358,7 @@ class SuckerPunch(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
 
 class OldToy(TraitHandler):
@@ -394,8 +394,8 @@ class OldToy(TraitHandler):
         ]
         if n <= 0:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, n, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPATK, n, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, n, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPATK, n, source_kind="trait", state=ctx.state)
 
     def display(self, state, pet):
         n = len(pet.trait_state.get("elements", set()))
@@ -456,7 +456,7 @@ class CoralBone(TraitHandler):
             return
         if ctx.subject is None or ctx.subject.side == ctx.actor.side:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -3, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -3, source_kind="trait", state=ctx.state)
         ctx.add_state("triggers", 1)
 
     def display(self, state, pet):
@@ -477,9 +477,9 @@ class Battery(TraitHandler):
         if ctx.subject is not ctx.actor:
             return
         B.grant_buff(ctx.actor, B.BuffType.ATK, 3, B.DurationKind.PERMANENT,
-                     source_kind="trait")
+                     source_kind="trait", state=ctx.state)
         B.grant_buff(ctx.actor, B.BuffType.SPATK, 3, B.DurationKind.PERMANENT,
-                     source_kind="trait")
+                     source_kind="trait", state=ctx.state)
         ctx.add_state("entries", 1)
 
     def display(self, state, pet):
@@ -538,7 +538,7 @@ class Guardian(TraitHandler):
             n += B.get_buff_value(pet, B.BuffType.CUTE)
         if n <= 0:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -n, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -n, source_kind="trait", state=ctx.state)
         ctx.set_state("layers", n)
 
     def display(self, state, pet):
@@ -574,7 +574,7 @@ class HydroPropulsion(TraitHandler):
             for b in ctx.actor.buffs
             if not (b.buff_type == B.BuffType.ENERGY_COST and b.source_kind == "trait")
         ]
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -charges, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -charges, source_kind="trait", state=ctx.state)
 
     def display(self, state, pet):
         n = pet.trait_state.get("charges", 0)
@@ -609,7 +609,7 @@ class HydroAscend(TraitHandler):
             for b in ctx.actor.buffs
             if not (b.buff_type == B.BuffType.ENERGY_COST and b.source_kind == "trait")
         ]
-        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -charges, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ENERGY_COST, -charges, source_kind="trait", state=ctx.state)
 
     def modify_power(self, ctx):
         # 真实能耗为 0 的技能威力+30%（含被本特性降到 0 的技能）
@@ -673,9 +673,9 @@ class SwarmCheer(TraitHandler):
                 n += 1
         if n <= 0:
             return
-        B.grant_buff(ctx.actor, B.BuffType.ATK, n, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.DEF, n, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, n, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, n, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.DEF, n, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, n, source_kind="trait", state=ctx.state)
         ctx.set_state("count", n)
 
     def display(self, state, pet):
@@ -729,7 +729,7 @@ class GelatinSheet(TraitHandler):
             B.grant_buff(
                 incoming, buff_type, value, source_side=ctx.actor.side,
                 source_pet=ctx.actor.name, source_kind=source_kind,
-            )
+            state=ctx.state,)
 
 
 class MaillardReaction(TraitHandler):
@@ -744,12 +744,12 @@ class MaillardReaction(TraitHandler):
         incoming = ctx.extra.get("incoming")
         if incoming is None:
             return
-        B.grant_buff(incoming, B.BuffType.ATK, 2)
-        B.grant_buff(incoming, B.BuffType.SPATK, 2)
+        B.grant_buff(incoming, B.BuffType.ATK, 2, state=ctx.state)
+        B.grant_buff(incoming, B.BuffType.SPATK, 2, state=ctx.state)
         B.grant_buff(
             incoming, B.BuffType.BURN_IMMUNE, 1,
             source_side=ctx.actor.side, source_pet=ctx.actor.name, source_kind="trait",
-        )
+        state=ctx.state,)
 
 
 class TeaPolyphenol(TraitHandler):
@@ -769,7 +769,7 @@ class TeaPolyphenol(TraitHandler):
         B.grant_buff(
             incoming, B.BuffType.LEECH_IMMUNE, 1,
             source_side=ctx.actor.side, source_pet=ctx.actor.name, source_kind="trait",
-        )
+        state=ctx.state,)
 
 
 class QuickCharge(TraitHandler):
@@ -866,7 +866,7 @@ class Thirst(TraitHandler):
     def on_entry(self, ctx):
         if ctx.subject is not ctx.actor:
             return
-        B.grant_buff(ctx.actor, B.BuffType.LIFESTEAL, 5, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.LIFESTEAL, 5, source_kind="trait", state=ctx.state)
         ctx.set_state("active", True)
 
     def display(self, state, pet):
@@ -883,7 +883,7 @@ class RareBeastFlower(TraitHandler):
     implemented = True
 
     def _self_buff(self, ctx, buff_type, value):
-        B.grant_buff(ctx.actor, buff_type, value)
+        B.grant_buff(ctx.actor, buff_type, value, state=ctx.state)
 
     def _enemy_buff(self, ctx, target, buff_type, value):
         B.grant_buff(
@@ -893,7 +893,7 @@ class RareBeastFlower(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
 
     def on_entry(self, ctx):
         if ctx.subject is not ctx.actor:
@@ -923,7 +923,7 @@ class RareBeastFlower(TraitHandler):
                 source_side=ctx.actor.side,
                 source_pet=ctx.actor.name,
                 source_kind="debuff",
-            )
+            state=ctx.state,)
         elif bloodline == E.CUTE:
             self._enemy_buff(ctx, target, B.BuffType.ATK, -6)
             self._enemy_buff(ctx, target, B.BuffType.SPATK, -6)

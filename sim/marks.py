@@ -147,13 +147,14 @@ def get_stacks(state, side: str, mark_id: int) -> int:
     return 0
 
 
-# 印记 8：获得增益时额外获得一层
+# 印记 8：获得增益时额外获得印记层数
 def amplify_buff_gain(state, side: str, buff_type: str, value: int) -> int:
     if value == 0 or not buffs.is_buff(buff_type, value):
         return value
     positive = state.marks[side]["positive"]
     if positive is not None and positive["id"] == 8:
-        return value + positive["stacks"]
+        stacks = positive["stacks"]
+        return value - stacks if value < 0 else value + stacks
     return value
 
 

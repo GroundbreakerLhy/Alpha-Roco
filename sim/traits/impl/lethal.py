@@ -36,7 +36,7 @@ class Phoenix(TraitHandler):
             source_side=ctx.actor.side,
             source_pet=ctx.actor.name,
             source_kind="debuff",
-        )
+        state=ctx.state,)
         ctx.set_state("used", True)
         return True
 
@@ -57,7 +57,7 @@ class Cocoon(TraitHandler):
             return False
         ctx.add_state("triggers", 1)
         had_cute = any(b.buff_type == B.BuffType.CUTE for b in ctx.actor.buffs)
-        gained = B.grant_buff(ctx.actor, B.BuffType.CUTE, 1, source_kind="debuff")
+        gained = B.grant_buff(ctx.actor, B.BuffType.CUTE, 1, source_kind="debuff", state=ctx.state)
         if gained == 0:
             return False
         # 广播 buff_gain 供“再获得萌化”响应类特性使用；pre_had=获得前是否已萌化

@@ -1460,10 +1460,14 @@ def _resolve_action(
     positive_mark = marks.get_mark(state, side, marks.POSITIVE)
     if positive_mark is not None and positive_mark["id"] == 9 and total_cost == 3:
         gain = 4 * positive_mark["stacks"]
-        gained = buffs.grant_buff(pet, buffs.BuffType.ATK, gain, state=state)
+        gained = buffs.grant_buff(
+            pet, buffs.BuffType.ATK, gain, state=state
+        )
         if gained:
             traits.on_buff_gain(state, pet, buffs.BuffType.ATK, gained, side, pet.name)
-        gained = buffs.grant_buff(pet, buffs.BuffType.SPATK, gain, state=state)
+        gained = buffs.grant_buff(
+            pet, buffs.BuffType.SPATK, gain, state=state
+        )
         if gained:
             traits.on_buff_gain(
                 state, pet, buffs.BuffType.SPATK, gained, side, pet.name

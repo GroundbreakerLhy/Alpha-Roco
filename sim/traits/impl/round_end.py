@@ -225,9 +225,9 @@ class Sync(TraitHandler):
             return
         # 每项相同：物攻与物防永久各 +10%（1 层）
         B.grant_buff(ctx.actor, B.BuffType.ATK, same, B.DurationKind.PERMANENT,
-                     source_kind="trait")
+                     source_kind="trait", state=ctx.state)
         B.grant_buff(ctx.actor, B.BuffType.DEF, same, B.DurationKind.PERMANENT,
-                     source_kind="trait")
+                     source_kind="trait", state=ctx.state)
         ctx.add_state("stacks", same)
 
     def display(self, state, pet):

@@ -157,7 +157,7 @@ class Migration(TraitHandler):
             -2,
             B.DurationKind.PERMANENT,
             source_kind="trait",
-        )
+        state=ctx.state,)
         ctx.add_state("windups", 1)
 
     def display(self, state, pet):

@@ -142,7 +142,12 @@ class DemonFeast(TraitHandler):
             return
         # 双攻+50% = 物攻/魔攻各 +5 层（每层10%），PERMANENT 下场不消失
         B.grant_buff(
-            ctx.actor, B.BuffType.ATK, 5, B.DurationKind.PERMANENT, source_kind="trait"
+            ctx.actor,
+            B.BuffType.ATK,
+            5,
+            B.DurationKind.PERMANENT,
+            source_kind="trait",
+            state=ctx.state,
         )
         B.grant_buff(
             ctx.actor,
@@ -150,7 +155,7 @@ class DemonFeast(TraitHandler):
             5,
             B.DurationKind.PERMANENT,
             source_kind="trait",
-        )
+        state=ctx.state,)
         ctx.add_state("kills", 1)
 
     def display(self, state, pet):
@@ -188,11 +193,11 @@ class _WishOnSuperEffective(TraitHandler):
         if ctx.extra.get("type_mult", 1.0) <= 1.0:
             return
         # 攻防速+20%（双攻双防各2层 + 速度2层）
-        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.DEF, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 2, source_kind="trait")
-        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, 2, source_kind="trait")
+        B.grant_buff(ctx.actor, B.BuffType.ATK, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPATK, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.DEF, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPDEF, 2, source_kind="trait", state=ctx.state)
+        B.grant_buff(ctx.actor, B.BuffType.SPEED_PERCENT, 2, source_kind="trait", state=ctx.state)
         T.grant_energy(ctx.state, ctx.actor, 2)
         # 首个技能永久替换为对应系别愿力冲击（不还原）
         if ctx.actor.skills:

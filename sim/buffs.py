@@ -314,6 +314,10 @@ def grant_buff(
         if handler is not None:
             extra_layers = handler.modify_buff_gain_layers(pet, buff_type, value)
             value += extra_layers if value > 0 else -extra_layers
+    if state is not None and is_buff(buff_type, value):
+        from . import marks
+
+        value = marks.amplify_buff_gain(state, pet.side, buff_type, value)
     if buff_type == BuffType.CUTE:
         applied = 0
         for _ in range(value):
