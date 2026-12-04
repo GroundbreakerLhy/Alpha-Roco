@@ -3,7 +3,7 @@
 .vscode
 logs
 tests
-scripts
+data/scripts
 __pycache__
 models
 :memory:.ses
